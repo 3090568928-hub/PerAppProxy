@@ -4,14 +4,16 @@ setlocal
 cd /d "%~dp0"
 
 echo ========================================================
-echo    PerAppProxy 分应用代理（No-TUN）一键安装与启动
+echo    PerAppProxy v2.3.0 四模式分流代理 · 一键安装与启动
 echo ========================================================
 echo.
-echo [步骤 1/2] 准备安装 ProxyBridge 驱动与系统服务（将弹出一次管理员确认，请点「是」）...
+echo [步骤 1/2] 安装/校验 ProxyBridge 4.4.0 驱动，并部署四模式提权助手
+echo            与 ProgramData 安全目录权限（将弹出一次管理员确认，请点「是」；
+echo            日常切换模式无需再弹 UAC 确认）...
 powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$p = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File', (Join-Path '%~dp0' 'app\setup-elevated.ps1')) -Verb RunAs -PassThru -Wait; exit $p.ExitCode"
 if errorlevel 1 (
     echo.
-    echo [失败] ProxyBridge 驱动安装未完成（请确认点了 UAC「是」，且未被安全软件拦截）。
+    echo [失败] 驱动或提权助手部署未完成（请确认点了 UAC「是」，且未被安全软件拦截）。
     if exist "%~dp0state\setup-elevated-result.txt" (
         echo --- 详细日志 ---
         type "%~dp0state\setup-elevated-result.txt"
@@ -35,8 +37,9 @@ if errorlevel 1 (
 
 echo.
 echo ========================================================
-echo    安装完成！控制面板已自动打开。
+echo    安装完成！控制面板已自动打开（v2.3.0 四模式互斥）。
 echo    下一步：点击右上角「管理节点」，粘贴你的节点链接即可使用。
+echo    支持模式：分应用 / 全域 TUN / 游戏·保AI / 游戏·零驱动
 echo ========================================================
 echo.
 pause

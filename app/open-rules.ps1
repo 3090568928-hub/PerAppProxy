@@ -18,7 +18,7 @@ public static class PBWin {
 "@
 [PBWin]::ShowMain()
 if ([PBWin]::FindMain() -eq [IntPtr]::Zero) {
-    $exe = 'C:\Program Files\ProxyBridge\ProxyBridge.exe'
+    $exe = Join-Path $env:ProgramFiles 'ProxyBridge\ProxyBridge.exe'
     if (Test-Path -LiteralPath $exe) {
         Start-Process -FilePath $exe
     } else {

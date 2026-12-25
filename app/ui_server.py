@@ -2,12 +2,12 @@
 # -*- coding: utf-8 -*-
 """PerAppProxy Modern Local UI Server (loopback-only, zero external deps).
 
-Serves the HTML/CSS/JS control panel on 127.0.0.1 and bridges:
+Serves the modern HTML/CSS/JS control panel on 127.0.0.1 and bridges:
   - Clash API (127.0.0.1:9090): 0ms zero-downtime node switching, concurrent
     delay testing, live connections & traffic speed.
-  - Built-in node manager (config/nodes.txt share links + optional v2rayN SQLite).
   - Per-app proxy switches (config/app-rules.json + ProxyBridge profile + real .exe icons).
   - Auto-discovery of installed/running Windows apps so users never browse folders for .exe.
+  - Built-in node manager (config/nodes.txt share links + optional v2rayN SQLite).
   - Core & controller log viewer + safe reload/toggle via state flags.
 """
 import argparse
@@ -29,6 +29,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 import winreg
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -37,20 +38,166 @@ if APP_DIR not in sys.path:
 
 import gen_config  # noqa: E402
 import icon_extract  # noqa: E402
+import modes  # noqa: E402
 import setup_profile  # noqa: E402
 
 APP_ROOT = os.path.dirname(APP_DIR)
 STATE_DIR = os.path.join(APP_ROOT, "state")
 CONFIG_DIR = os.path.join(APP_ROOT, "config")
 LOG_DIR = os.path.join(APP_ROOT, "logs")
+TUN_HOME = os.path.join(os.environ.get("ProgramData") or r"C:\ProgramData", "PerAppProxy")
 ICON_DIR = os.path.join(STATE_DIR, "icons")
 UI_DIR = os.path.join(APP_DIR, "ui")
 ROUTING_PATH = os.path.join(CONFIG_DIR, "routing.json")
-NODES_TXT_PATH = os.path.join(CONFIG_DIR, "nodes.txt")
 CORE_CFG_PATH = os.path.join(CONFIG_DIR, "sing-box.json")
 STATUS_PATH = os.path.join(STATE_DIR, "status.json")
 UI_STATE_PATH = os.path.join(STATE_DIR, "ui.json")
 SING_BOX_EXE = os.path.join(APP_DIR, "sing-box.exe")
+
+
+def _routing_path():
+    return os.path.join(CONFIG_DIR, "routing.json")
+
+
+def _nodes_txt_path():
+    return os.path.join(CONFIG_DIR, "nodes.txt")
+
+
+def get_clash_api_base():
+    routing = read_json(_routing_path(), {})
+    port = int(routing.get("clash_port") or 9090)
+    return "http://127.0.0.1:%d" % port
+
+
+def _core_cfg_path():
+    return os.path.join(CONFIG_DIR, "sing-box.json")
+
+
+def _modes_path():
+    return os.path.join(CONFIG_DIR, "modes.json")
+
+
+def _app_rules_path():
+    return os.path.join(CONFIG_DIR, "app-rules.json")
+
+
+def _status_path():
+    return os.path.join(STATE_DIR, "status.json")
+
+
+def _mode_state_path():
+    return os.path.join(STATE_DIR, "mode.json")
+
+
+def _mode_req_path():
+    return os.path.join(STATE_DIR, "mode-request.json")
+
+
+def _ui_state_path():
+    return os.path.join(STATE_DIR, "ui.json")
+
+
+def _icon_dir():
+    return os.path.join(STATE_DIR, "icons")
+
+
+def _load_modes_cfg():
+    p = _modes_path()
+    if not os.path.exists(p):
+        return modes.default_modes()
+    return modes.normalize_modes(read_json(p, {}))
+
+
+def _save_modes_cfg(data):
+    cfg = modes.normalize_modes(data)
+    write_json_atomic(_modes_path(), cfg)
+    return cfg
+
+
+def _load_app_rules():
+    return setup_profile._load_or_init_app_rules_from(_app_rules_path())
+
+
+def _save_app_rules(data):
+    setup_profile._save_app_rules_to(_app_rules_path(), data)
+
+
+def check_helper_installed():
+    install_json = os.path.join(TUN_HOME, "install.json")
+    if not os.path.isfile(install_json):
+        return False
+    try:
+        p = subprocess.run(
+            ["schtasks.exe", "/Query", "/TN", r"\PerAppProxy-Tun"],
+            capture_output=True,
+            timeout=3.0,
+            creationflags=0x08000000,
+        )
+        return p.returncode == 0
+    except Exception:
+        return False
+
+
+def find_running_guarded_process(processes):
+    if not processes:
+        return ""
+    wanted = {str(p).strip().lower(): str(p).strip() for p in processes if str(p).strip()}
+    if not wanted:
+        return ""
+    try:
+        out = subprocess.check_output(
+            ["tasklist", "/FO", "CSV", "/NH"],
+            creationflags=0x08000000,
+            timeout=2.5,
+            stderr=subprocess.DEVNULL,
+        ).decode("gbk", errors="replace")
+        for line in out.splitlines():
+            if not line.startswith('"'):
+                continue
+            name = line.split('"', 2)[1].strip().lower()
+            if name in wanted:
+                return wanted[name]
+    except Exception:
+        pass
+    return ""
+
+
+def _write_mode_request(target_mode, source="ui"):
+    req_id = str(uuid.uuid4())
+    payload = {
+        "req_id": req_id,
+        "mode": target_mode,
+        "source": source,
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+    }
+    write_json_atomic(_mode_req_path(), payload)
+    return req_id
+
+
+def _build_mode_payload(runtime, procs=None):
+    modes_cfg = _load_modes_cfg()
+    st = read_json(_mode_state_path(), {})
+    if procs is None:
+        procs = runtime.get_procs()
+    cur_mode = st.get("mode") if st.get("mode") in modes.VALID_MODES else modes_cfg["mode"]
+    phase = st.get("phase") or "idle"
+    return {
+        "mode": cur_mode,
+        "phase": phase,
+        "target": st.get("target") or "",
+        "step": st.get("step") or "",
+        "req_id": st.get("req_id") or "",
+        "last_error": st.get("last_error") or "",
+        "rolled_back": bool(st.get("rolled_back", False)),
+        "tun_adapter": bool(st.get("tun_adapter", False)),
+        "pb_running": bool(st.get("pb_running", procs.get("proxy_bridge", False))),
+        "pb_svc": st.get("pb_svc") or "",
+        "game_guard": modes_cfg["game_guard"],
+        "auto": st.get("auto"),
+        "suggest_restore": st.get("suggest_restore") or "",
+        "helper_installed": runtime.get_helper_installed(),
+        "updated": st.get("updated") or "",
+    }
 
 EDGE_CANDIDATES = [
     r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
@@ -75,12 +222,6 @@ def write_json_atomic(path, data):
         json.dump(data, f, ensure_ascii=False, indent=2)
         f.write("\n")
     os.replace(tmp, path)
-
-
-def get_clash_api_base():
-    routing = read_json(ROUTING_PATH, {})
-    cport = int(routing.get("clash_port") or 9090)
-    return "http://127.0.0.1:%d" % cport
 
 
 def clash_req(method, path, payload=None, timeout=3.0):
@@ -109,13 +250,11 @@ def win_system_proxy_enabled():
 
 def read_singbox_tag_map():
     """Read ONLY non-sensitive outbound tags and server:port from sing-box.json."""
-    cfg = read_json(CORE_CFG_PATH, {})
+    cfg = read_json(_core_cfg_path(), {})
     out = {}
     for ob in cfg.get("outbounds", []):
-        otype = ob.get("type")
-        if otype in ("vless", "trojan", "vmess", "shadowsocks") and ob.get("tag"):
+        if ob.get("type") in ("vless", "trojan", "vmess", "shadowsocks") and ob.get("tag"):
             out[ob["tag"]] = {
-                "type": otype,
                 "server": str(ob.get("server") or ""),
                 "port": int(ob.get("server_port") or 0),
             }
@@ -200,11 +339,13 @@ function Add-Item($name, $exe, $running) {
     $list.Add($obj)
 }
 
+# 1. Currently running desktop apps with visible window title
 Get-Process | Where-Object { $_.MainWindowTitle -and $_.Path } | ForEach-Object {
     $disp = if ($_.Description) { $_.Description } else { $_.ProcessName }
     Add-Item $disp $_.Path $true
 }
 
+# 2. Start Menu & Desktop shortcuts
 foreach ($dir in @(
     "$env:APPDATA\Microsoft\Windows\Start Menu\Programs",
     'C:\ProgramData\Microsoft\Windows\Start Menu\Programs',
@@ -278,7 +419,20 @@ class RuntimeState:
         self.last_ping = time.time()
         self.proc_cache_ts = 0.0
         self.proc_cache = {"sing_box": False, "proxy_bridge": False}
+        self.helper_cache_ts = 0.0
+        self.helper_cache_val = False
         self.pb_timer = None
+
+    def get_helper_installed(self):
+        now = time.time()
+        with self.lock:
+            if self.helper_cache_ts > 0 and (now - self.helper_cache_ts < 30.0):
+                return self.helper_cache_val
+        val = check_helper_installed()
+        with self.lock:
+            self.helper_cache_val = val
+            self.helper_cache_ts = now
+        return val
 
     def touch_ping(self):
         with self.lock:
@@ -331,12 +485,13 @@ class RuntimeState:
 
 
 def build_apps_payload():
-    data = setup_profile.load_or_init_app_rules()
+    data = _load_app_rules()
     apps = data.get("apps", [])
     icon_extract.extract_icons_batch([(a["id"], a.get("exe", "")) for a in apps])
     out_apps = []
+    icon_dir = _icon_dir()
     for a in apps:
-        png = os.path.join(ICON_DIR, icon_extract.icon_filename(a["id"]))
+        png = os.path.join(icon_dir, icon_extract.icon_filename(a["id"]))
         has_icon = os.path.exists(png) and os.path.getsize(png) > 0
         out_apps.append({
             "id": a["id"],
@@ -359,7 +514,7 @@ def build_apps_payload():
 
 
 def build_nodes_payload():
-    routing = read_json(ROUTING_PATH, {})
+    routing = read_json(_routing_path(), {})
     all_nodes, parse_errors = gen_config.load_all_nodes(routing, APP_ROOT)
     tag_map = read_singbox_tag_map()
     nodes_map_data = read_json(os.path.join(STATE_DIR, "nodes-map.json"), {}).get("nodes", [])
@@ -412,32 +567,38 @@ def build_nodes_payload():
     ]
     for tag in ordered_tags:
         info = tag_map[tag]
-        meta = map_by_tag.get(tag)
-        dbn = None
-        if meta and meta.get("id") in by_id:
-            dbn = by_id[meta["id"]]
-        if dbn is None:
-            dbn = by_addr_port.get((info["server"], info["port"], info["type"]))
-
+        meta = map_by_tag.get(tag, {})
+        nid = meta.get("id") or ""
+        dbn = by_id.get(nid)
+        if not dbn:
+            for proto_guess in ("vless", "trojan", "vmess", "shadowsocks"):
+                cand = by_addr_port.get((info["server"], info["port"], proto_guess))
+                if cand:
+                    dbn = cand
+                    nid = cand["id"]
+                    break
         cinfo = clash_proxies.get(tag, {})
         hist = cinfo.get("history") or []
         delay = hist[-1].get("delay") if hist else None
-        nid = dbn["id"] if dbn else (meta.get("id", "") if meta else "")
         if nid:
             seen_ids.add(nid)
-        proto = (dbn["protocol"] if dbn else info["type"]).upper()
+        remarks = (dbn["remarks"] if dbn else (meta.get("remarks") or "%s:%s" % (info["server"], info["port"])))
+        proto = (dbn["protocol"] if dbn else (meta.get("protocol") or "node"))
+        sec = (dbn["security"] if dbn else (meta.get("security") or "tls"))
+        net = (dbn["network"] if dbn else (meta.get("network") or "tcp"))
+        src = (dbn["source"] if dbn else (meta.get("source") or "nodes.txt"))
         cards.append({
             "tag": tag,
-            "kind": "node",
+            "kind": proto,
             "id": nid,
             "protocol": proto,
-            "source": dbn["source"] if dbn else (meta.get("source", "") if meta else ""),
-            "remarks": dbn["remarks"] if dbn else (meta.get("remarks") if meta else "%s:%s" % (info["server"], info["port"])),
+            "source": src,
+            "remarks": remarks,
             "subtitle": "%s:%s" % (info["server"], info["port"]),
             "address": info["server"],
             "port": info["port"],
-            "security": dbn["security"] if dbn else (meta.get("security", "") if meta else ""),
-            "network": dbn["network"] if dbn else (meta.get("network", "") if meta else ""),
+            "security": sec,
+            "network": net,
             "delay": delay if delay and delay > 0 else None,
             "active": current_tag == tag,
             "loaded": True,
@@ -447,9 +608,9 @@ def build_nodes_payload():
         if dbn["id"] not in seen_ids:
             cards.append({
                 "tag": "",
-                "kind": "node",
+                "kind": dbn["protocol"],
                 "id": dbn["id"],
-                "protocol": dbn["protocol"].upper(),
+                "protocol": dbn["protocol"],
                 "source": dbn["source"],
                 "remarks": dbn["remarks"],
                 "subtitle": "%s:%s" % (dbn["address"], dbn["port"]),
@@ -471,7 +632,6 @@ def build_nodes_payload():
         "nodes": cards,
     }
 
-
 def make_handler(runtime, index_html_bytes):
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -482,6 +642,48 @@ def make_handler(runtime, index_html_bytes):
         def _check_origin(self):
             host = (self.headers.get("Host") or "").split(":")[0].lower()
             return host in ("127.0.0.1", "localhost")
+
+        def _expected_port(self):
+            host_header = (self.headers.get("Host") or "").strip()
+            if ":" in host_header:
+                return host_header.rsplit(":", 1)[1]
+            try:
+                return str(self.server.server_port)
+            except Exception:
+                return "80"
+
+        def _check_write_origin(self):
+            """v2.3 CSRF hardening for all non-GET writes (do_POST).
+
+            - Sec-Fetch-Site: reject 'cross-site' outright.
+            - Origin / Referer: when present they must be loopback (127.0.0.1 or
+              localhost), http(s), and the same port as this UI server.
+            """
+            sfs = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+            if sfs == "cross-site":
+                return False, "forbidden_cross_site"
+            expected_port = self._expected_port()
+            for hname in ("Origin", "Referer"):
+                val = (self.headers.get(hname) or "").strip()
+                if not val:
+                    continue
+                if val.lower() == "null":
+                    return False, "forbidden_origin"
+                try:
+                    u = urllib.parse.urlsplit(val)
+                except Exception:
+                    return False, "forbidden_origin"
+                if u.scheme not in ("http", "https"):
+                    return False, "forbidden_origin"
+                host = (u.hostname or "").lower()
+                if host not in ("127.0.0.1", "localhost"):
+                    return False, "forbidden_origin"
+                port = u.port
+                if port is None:
+                    port = 443 if u.scheme == "https" else 80
+                if str(port) != expected_port:
+                    return False, "forbidden_origin"
+            return True, ""
 
         def _check_token(self):
             return self.headers.get("X-UI-Token") == runtime.token
@@ -497,7 +699,7 @@ def make_handler(runtime, index_html_bytes):
 
         def _read_body(self):
             length = int(self.headers.get("Content-Length") or 0)
-            if length <= 0 or length > 1024 * 512:
+            if length <= 0 or length > 1024 * 256:
                 return {}
             raw = self.rfile.read(length)
             try:
@@ -524,7 +726,7 @@ def make_handler(runtime, index_html_bytes):
             if path.startswith("/api/icon/"):
                 key = urllib.parse.unquote(path[len("/api/icon/"):])
                 fname = icon_extract.icon_filename(key)
-                fp = os.path.join(ICON_DIR, fname)
+                fp = os.path.join(_icon_dir(), fname)
                 if os.path.exists(fp) and os.path.isfile(fp):
                     with open(fp, "rb") as f:
                         raw = f.read()
@@ -546,11 +748,17 @@ def make_handler(runtime, index_html_bytes):
                 self._send_json(401, {"ok": False, "error": "unauthorized"})
                 return
 
+            if path == "/api/mode":
+                runtime.touch_ping()
+                self._send_json(200, {"ok": True, **_build_mode_payload(runtime)})
+                return
+
             if path == "/api/overview":
                 runtime.touch_ping()
-                routing = read_json(ROUTING_PATH, {})
-                status = read_json(STATUS_PATH, {})
+                routing = read_json(_routing_path(), {})
+                status = read_json(_status_path(), {})
                 procs = runtime.get_procs()
+                mode_info = _build_mode_payload(runtime, procs=procs)
                 version = ""
                 up_total = 0
                 down_total = 0
@@ -593,6 +801,7 @@ def make_handler(runtime, index_html_bytes):
                     "download_total": down_total,
                     "upload_speed": up_speed,
                     "download_speed": down_speed,
+                    "mode": mode_info,
                     "updated": time.strftime("%H:%M:%S"),
                 })
                 return
@@ -604,17 +813,18 @@ def make_handler(runtime, index_html_bytes):
 
             if path == "/api/nodes/config":
                 runtime.touch_ping()
-                routing = read_json(ROUTING_PATH, {})
-                txt = ""
-                if os.path.exists(NODES_TXT_PATH):
+                routing = read_json(_routing_path(), {})
+                nt_text = ""
+                nt_path = _nodes_txt_path()
+                if os.path.exists(nt_path):
                     try:
-                        with open(NODES_TXT_PATH, "r", encoding="utf-8-sig") as f:
-                            txt = f.read()
+                        with open(nt_path, "r", encoding="utf-8-sig") as f:
+                            nt_text = f.read()
                     except Exception:
-                        txt = ""
+                        nt_text = ""
                 self._send_json(200, {
                     "ok": True,
-                    "nodes_text": txt,
+                    "nodes_text": nt_text,
                     "v2rayN_dir": routing.get("v2rayN_dir") or "",
                     "local_port": int(routing.get("local_port") or 18080),
                 })
@@ -627,7 +837,7 @@ def make_handler(runtime, index_html_bytes):
 
             if path == "/api/apps/discover":
                 runtime.touch_ping()
-                data = setup_profile.load_or_init_app_rules()
+                data = _load_app_rules()
                 items = discover_installed_apps(data.get("apps", []))
                 self._send_json(200, {"ok": True, "items": items})
                 return
@@ -666,7 +876,12 @@ def make_handler(runtime, index_html_bytes):
                 runtime.touch_ping()
                 qs = urllib.parse.parse_qs(parsed.query)
                 src = (qs.get("source") or ["core"])[0]
-                fp = os.path.join(LOG_DIR, "controller.log" if src == "controller" else "core.log")
+                if src == "tun":
+                    fp = os.path.join(TUN_HOME, "logs", "tun-helper.log")
+                elif src == "controller":
+                    fp = os.path.join(LOG_DIR, "controller.log")
+                else:
+                    fp = os.path.join(LOG_DIR, "core.log")
                 self._send_json(200, {
                     "ok": True,
                     "source": src,
@@ -678,7 +893,14 @@ def make_handler(runtime, index_html_bytes):
             self._send_json(404, {"ok": False, "error": "not_found"})
 
         def do_POST(self):
-            if not self._check_origin() or not self._check_token():
+            if not self._check_origin():
+                self._send_json(403, {"ok": False, "error": "forbidden_origin"})
+                return
+            write_ok, write_err = self._check_write_origin()
+            if not write_ok:
+                self._send_json(403, {"ok": False, "error": write_err})
+                return
+            if not self._check_token():
                 self._send_json(401, {"ok": False, "error": "unauthorized"})
                 return
             path = urllib.parse.urlparse(self.path).path
@@ -692,33 +914,36 @@ def make_handler(runtime, index_html_bytes):
             if path == "/api/nodes/config":
                 nodes_text = str(body.get("nodes_text") or "")
                 v2_dir = str(body.get("v2rayN_dir") or "").strip().strip('"')
-                routing = read_json(ROUTING_PATH, {})
+                rpath = _routing_path()
+                nt_path = _nodes_txt_path()
+                routing = read_json(rpath, {})
                 new_routing = dict(routing)
                 new_routing["v2rayN_dir"] = v2_dir
                 new_routing.setdefault("local_port", 18080)
                 new_routing.setdefault("clash_port", 9090)
                 new_routing.setdefault("selector_mode", True)
+                new_routing.setdefault("auto_failover", False)
+                new_routing.setdefault("enabled", True)
 
-                # Validate before committing
                 os.makedirs(CONFIG_DIR, exist_ok=True)
                 old_txt = None
-                if os.path.exists(NODES_TXT_PATH):
+                if os.path.exists(nt_path):
                     try:
-                        with open(NODES_TXT_PATH, "r", encoding="utf-8-sig") as f:
+                        with open(nt_path, "r", encoding="utf-8-sig") as f:
                             old_txt = f.read()
                     except Exception:
                         old_txt = ""
 
                 try:
-                    with open(NODES_TXT_PATH, "w", encoding="utf-8", newline="\n") as f:
+                    with open(nt_path, "w", encoding="utf-8", newline="\n") as f:
                         f.write(nodes_text)
                     nodes, errs = gen_config.load_all_nodes(new_routing, APP_ROOT)
                     if not nodes:
                         if errs:
                             raise RuntimeError("；".join(errs[:3]))
-                        # User cleared all nodes intentionally
                         new_routing["node_id"] = ""
-                        write_json_atomic(ROUTING_PATH, new_routing)
+                        write_json_atomic(rpath, new_routing)
+                        os.makedirs(STATE_DIR, exist_ok=True)
                         with open(os.path.join(STATE_DIR, "reload.flag"), "w", encoding="utf-8") as rf:
                             rf.write("1")
                         self._send_json(200, {
@@ -733,7 +958,8 @@ def make_handler(runtime, index_html_bytes):
                         new_routing["node_id"] = nodes[0]["id"]
                     new_routing["enabled"] = True
 
-                    cfg, _, _, _, _ = gen_config.build(new_routing, APP_ROOT)
+                    cfg, _, _, _, _ = gen_config.build(new_routing, APP_ROOT, mode="perapp")
+                    os.makedirs(STATE_DIR, exist_ok=True)
                     fd, tmp_cfg = tempfile.mkstemp(prefix="sbcheck-", suffix=".json", dir=STATE_DIR)
                     os.close(fd)
                     try:
@@ -758,7 +984,7 @@ def make_handler(runtime, index_html_bytes):
                         except Exception:
                             pass
 
-                    write_json_atomic(ROUTING_PATH, new_routing)
+                    write_json_atomic(rpath, new_routing)
                     with open(os.path.join(STATE_DIR, "reload.flag"), "w", encoding="utf-8") as rf:
                         rf.write("1")
                     msg = "已保存并解析 %d 个有效节点，正在热重载内核…" % len(nodes)
@@ -766,27 +992,69 @@ def make_handler(runtime, index_html_bytes):
                         msg += "（另有 %d 条跳过）" % len(errs)
                     self._send_json(200, {"ok": True, "count": len(nodes), "warnings": errs, "message": msg})
                 except Exception as e:
-                    # Rollback nodes.txt on validation error
                     if old_txt is not None:
                         try:
-                            with open(NODES_TXT_PATH, "w", encoding="utf-8", newline="\n") as f:
+                            with open(nt_path, "w", encoding="utf-8", newline="\n") as f:
                                 f.write(old_txt)
                         except Exception:
                             pass
                     self._send_json(400, {"ok": False, "error": str(e)})
                 return
 
+            if path == "/api/mode":
+                target_mode = str(body.get("mode") or "").strip()
+                if target_mode not in modes.VALID_MODES:
+                    self._send_json(400, {"ok": False, "error": "非法模式，仅支持 perapp / tun / game / pure"})
+                    return
+                mode_st = read_json(_mode_state_path(), {})
+                phase = mode_st.get("phase") or "idle"
+                if phase != "idle":
+                    self._send_json(409, {"ok": False, "error": "正在切换模式，请稍后再试", "phase": phase})
+                    return
+                if target_mode in ("tun", "pure"):
+                    if not runtime.get_helper_installed():
+                        self._send_json(503, {"ok": False, "error": "未安装提权助手，请先运行管理员安装脚本 setup-elevated.ps1"})
+                        return
+                if target_mode == "tun":
+                    modes_cfg = _load_modes_cfg()
+                    if modes_cfg["game_guard"]["enabled"]:
+                        hit = find_running_guarded_process(modes_cfg["game_guard"]["processes"])
+                        if hit:
+                            self._send_json(409, {"ok": False, "error": "检测到 %s 运行中，拒绝切换 TUN" % hit})
+                            return
+                req_id = _write_mode_request(target_mode, source="ui")
+                self._send_json(202, {"ok": True, "req_id": req_id, "mode": target_mode})
+                return
+
+            if path == "/api/mode/guard":
+                ok, res = modes.validate_modes_patch(body)
+                if not ok:
+                    self._send_json(400, {"ok": False, "error": res})
+                    return
+                modes_cfg = _load_modes_cfg()
+                modes_cfg["game_guard"].update(res)
+                saved = _save_modes_cfg(modes_cfg)
+                self._send_json(200, {"ok": True, "game_guard": saved["game_guard"]})
+                return
+
             if path == "/api/apps/toggle":
-                data = setup_profile.load_or_init_app_rules()
+                data = _load_app_rules()
+                cur_mode = _build_mode_payload(runtime)["mode"]
+                pb_paused = cur_mode in ("tun", "pure")
+                paused_label = "全域 TUN" if cur_mode == "tun" else "游戏·零驱动"
                 if "github_global" in body:
                     data["github_global"] = bool(body["github_global"])
-                    setup_profile.save_app_rules(data)
+                    _save_app_rules(data)
                     runtime.schedule_pb_reload()
-                    self._send_json(200, {
+                    resp = {
                         "ok": True,
                         "github_global": data["github_global"],
                         "message": "GitHub 全局代理已" + ("开启" if data["github_global"] else "关闭"),
-                    })
+                    }
+                    if pb_paused:
+                        resp["deferred"] = True
+                        resp["message"] = "已保存；当前为%s，切回分应用后生效" % paused_label
+                    self._send_json(200, resp)
                     return
 
                 app_id = str(body.get("id") or "").strip()
@@ -800,15 +1068,19 @@ def make_handler(runtime, index_html_bytes):
                 if target is None:
                     self._send_json(404, {"ok": False, "error": "app not found"})
                     return
-                setup_profile.save_app_rules(data)
+                _save_app_rules(data)
                 runtime.schedule_pb_reload()
-                self._send_json(200, {
+                resp = {
                     "ok": True,
                     "id": app_id,
                     "enabled": enabled,
                     "name": target.get("name") or app_id,
                     "message": "%s 已切为%s" % (target.get("name") or app_id, "走代理" if enabled else "直连"),
-                })
+                }
+                if pb_paused:
+                    resp["deferred"] = True
+                    resp["message"] = "已保存；当前为%s，切回分应用后生效" % paused_label
+                self._send_json(200, resp)
                 return
 
             if path == "/api/apps/add":
@@ -820,7 +1092,7 @@ def make_handler(runtime, index_html_bytes):
                 if not name or not proc:
                     self._send_json(400, {"ok": False, "error": "缺少程序名或进程名"})
                     return
-                data = setup_profile.load_or_init_app_rules()
+                data = _load_app_rules()
                 slug = "app-" + re.sub(r"[^a-z0-9]+", "-", os.path.splitext(proc)[0].lower()).strip("-")
                 if not slug or slug == "app-":
                     slug = "app-" + hashlib.md5(proc.lower().encode("utf-8")).hexdigest()[:8]
@@ -841,48 +1113,58 @@ def make_handler(runtime, index_html_bytes):
                     "builtin": False,
                 }
                 data.setdefault("apps", []).append(new_app)
-                setup_profile.save_app_rules(data)
+                _save_app_rules(data)
                 if exe:
                     icon_extract.extract_icons_batch([(slug, exe)])
                 runtime.schedule_pb_reload()
-                self._send_json(200, {"ok": True, "app": new_app, "message": "已添加 " + name})
+                cur_mode_add = _build_mode_payload(runtime)["mode"]
+                resp = {"ok": True, "app": new_app, "message": "已添加 " + name}
+                if cur_mode_add in ("tun", "pure"):
+                    resp["deferred"] = True
+                    resp["message"] = "已保存；当前为%s，切回分应用后生效" % ("全域 TUN" if cur_mode_add == "tun" else "游戏·零驱动")
+                self._send_json(200, resp)
                 return
 
             if path == "/api/apps/remove":
                 app_id = str(body.get("id") or "").strip()
-                data = setup_profile.load_or_init_app_rules()
+                data = _load_app_rules()
                 before = len(data.get("apps", []))
                 data["apps"] = [a for a in data.get("apps", []) if not (a.get("id") == app_id and not a.get("builtin"))]
                 if len(data["apps"]) == before:
                     self._send_json(400, {"ok": False, "error": "内置推荐程序不可删除，直接关闭开关即可"})
                     return
-                setup_profile.save_app_rules(data)
+                _save_app_rules(data)
                 runtime.schedule_pb_reload()
-                self._send_json(200, {"ok": True, "message": "已移除自定义程序"})
+                cur_mode_rm = _build_mode_payload(runtime)["mode"]
+                resp = {"ok": True, "message": "已移除自定义程序"}
+                if cur_mode_rm in ("tun", "pure"):
+                    resp["deferred"] = True
+                    resp["message"] = "已保存；当前为%s，切回分应用后生效" % ("全域 TUN" if cur_mode_rm == "tun" else "游戏·零驱动")
+                self._send_json(200, resp)
                 return
 
             if path == "/api/nodes/select":
                 tag = str(body.get("tag") or "").strip()
                 node_id = str(body.get("id") or "").strip()
-                if not tag or tag == "proxy":
+                if not tag:
                     if node_id:
-                        routing = read_json(ROUTING_PATH, {})
+                        routing = read_json(_routing_path(), {})
                         routing["node_id"] = node_id
                         routing["selector_mode"] = True
-                        write_json_atomic(ROUTING_PATH, routing)
+                        write_json_atomic(_routing_path(), routing)
                         with open(os.path.join(STATE_DIR, "reload.flag"), "w", encoding="utf-8") as rf:
                             rf.write("1")
-                        self._send_json(200, {"ok": True, "mode": "reload", "message": "已写入配置并触发内核重载"})
+                        self._send_json(200, {"ok": True, "mode": "reload", "message": "新节点已写入配置并触发内核热重载"})
                         return
                     self._send_json(400, {"ok": False, "error": "missing tag"})
                     return
                 try:
                     clash_req("PUT", "/proxies/proxy", {"name": tag}, timeout=3.0)
                     if node_id:
-                        routing = read_json(ROUTING_PATH, {})
+                        routing = read_json(_routing_path(), {})
                         routing["node_id"] = node_id
                         routing["selector_mode"] = True
-                        write_json_atomic(ROUTING_PATH, routing)
+                        write_json_atomic(_routing_path(), routing)
                         with open(os.path.join(STATE_DIR, "sync.flag"), "w", encoding="utf-8") as sf:
                             sf.write("1")
                     self._send_json(200, {
@@ -920,7 +1202,8 @@ def make_handler(runtime, index_html_bytes):
                 return
 
             if path == "/api/diag":
-                routing = read_json(ROUTING_PATH, {})
+                routing = read_json(_routing_path(), {})
+                mode_info = _build_mode_payload(runtime)
                 port = int(routing.get("local_port") or 18080)
                 proxy_url = "http://127.0.0.1:%d" % port
 
@@ -957,6 +1240,8 @@ def make_handler(runtime, index_html_bytes):
                     fd = ex.submit(check_direct)
                     self._send_json(200, {
                         "ok": True,
+                        "mode": mode_info["mode"],
+                        "tun_adapter": mode_info["tun_adapter"],
                         "google_204": fg.result(),
                         "proxy_egress": fp.result(),
                         "direct_cn": fd.result(),
@@ -965,6 +1250,9 @@ def make_handler(runtime, index_html_bytes):
                 return
 
             if path == "/api/rules/open-proxybridge":
+                if _build_mode_payload(runtime)["mode"] == "pure":
+                    self._send_json(409, {"ok": False, "error": "当前为游戏·零驱动模式：ProxyBridge 已停用，请先切回分应用模式"})
+                    return
                 vbs = os.path.join(APP_ROOT, "app", "open-rules.vbs")
                 try:
                     subprocess.Popen(
@@ -990,17 +1278,23 @@ def make_handler(runtime, index_html_bytes):
                 try:
                     with open(os.path.join(STATE_DIR, "reload.flag"), "w", encoding="utf-8") as rf:
                         rf.write("1")
-                    self._send_json(200, {"ok": True, "message": "已通知守护控制器重载 sing-box（约 1-2 秒）"})
+                    self._send_json(200, {"ok": True, "message": "已通知守护控制器热重载 sing-box（约 1-2 秒）"})
                 except Exception as e:
                     self._send_json(500, {"ok": False, "error": str(e)})
                 return
 
             if path == "/api/core/toggle":
                 enable = bool(body.get("enabled", True))
+                if not enable:
+                    cur_mode = _build_mode_payload(runtime)["mode"]
+                    if cur_mode != "perapp":
+                        _write_mode_request("perapp", source="ui")
+                        self._send_json(409, {"ok": False, "error": "请先切回分应用模式"})
+                        return
                 try:
-                    routing = read_json(ROUTING_PATH, {})
+                    routing = read_json(_routing_path(), {})
                     routing["enabled"] = enable
-                    write_json_atomic(ROUTING_PATH, routing)
+                    write_json_atomic(_routing_path(), routing)
                     with open(os.path.join(STATE_DIR, "reload.flag"), "w", encoding="utf-8") as rf:
                         rf.write("1")
                     self._send_json(200, {"ok": True, "enabled": enable})
@@ -1041,7 +1335,8 @@ UI_WINDOW_TITLE = "PerAppProxy · 分应用代理控制台"
 
 def _probe_running_ui():
     """Verify via state/ui.json + loopback /api/health that our UI server is genuinely alive."""
-    info = read_json(UI_STATE_PATH, {})
+    sp = _ui_state_path()
+    info = read_json(sp, {})
     port = int(info.get("port") or 0)
     pid = int(info.get("pid") or 0)
     if port <= 0 or pid <= 0:
@@ -1055,8 +1350,8 @@ def _probe_running_ui():
     except Exception:
         pass
     try:
-        if os.path.exists(UI_STATE_PATH):
-            os.remove(UI_STATE_PATH)
+        if os.path.exists(sp):
+            os.remove(sp)
     except Exception:
         pass
     return None
@@ -1157,8 +1452,8 @@ def main():
                 edge,
                 "--app=" + url,
                 "--user-data-dir=" + profile_dir,
-                "--window-size=1080,740",
-                "--window-position=220,120",
+                "--window-size=1060,720",
+                "--window-position=240,140",
                 "--disable-extensions",
                 "--no-first-run",
                 "--no-default-browser-check",

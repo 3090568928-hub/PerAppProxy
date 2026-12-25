@@ -2,13 +2,10 @@
 $root = Split-Path -Parent $PSScriptRoot
 $state = Join-Path $root 'state'
 $pidPath = Join-Path $state 'controller.pid'
+. (Join-Path $PSScriptRoot 'mode-lib.ps1')
+$pyw = ''
+try { $pyw = Resolve-Python -Windowed } catch { $pyw = '' }
 $uiServer = Join-Path $PSScriptRoot 'ui_server.py'
-
-$pyw = Join-Path $root 'runtime\python\pythonw.exe'
-if (-not (Test-Path -LiteralPath $pyw)) {
-    $cmd = Get-Command pythonw.exe -ErrorAction SilentlyContinue
-    if ($cmd -and $cmd.Source) { $pyw = $cmd.Source }
-}
 
 function Test-ControllerAlive {
     if (-not (Test-Path -LiteralPath $pidPath)) { return $false }
@@ -25,7 +22,7 @@ if (-not (Test-ControllerAlive)) {
     Start-Sleep -Milliseconds 1200
 }
 
-if ((Test-Path -LiteralPath $pyw) -and (Test-Path -LiteralPath $uiServer)) {
+if ($pyw -and (Test-Path -LiteralPath $pyw) -and (Test-Path -LiteralPath $uiServer)) {
     Start-Process -FilePath $pyw -ArgumentList @($uiServer) -WorkingDirectory $root
 } else {
     Add-Type -AssemblyName System.Windows.Forms

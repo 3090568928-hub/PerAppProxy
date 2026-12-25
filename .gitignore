@@ -1,6 +1,9 @@
 # Runtime & local secrets/state
 config/sing-box.json
 config/sing-box.next.json
+config/sing-box.tun.json
+config/sing-box.tun.next.json
+config/modes.json
 config/app-rules.json
 config/proxybridge-profile.json
 logs/
@@ -11,8 +14,10 @@ app/__pycache__/
 *.log
 *.pid
 *.bak*
+*.zip
 
 # Large third-party binaries (bundled in Release zip)
 app/sing-box.exe
+app/wintun.dll
 installers/
 runtime/

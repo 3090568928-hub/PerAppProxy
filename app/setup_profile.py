@@ -1,10 +1,18 @@
 # -*- coding: utf-8 -*-
-"""Manage per-app rules (config/app-rules.json) and write ProxyBridge profile."""
+"""Manage per-app rules (config/app-rules.json) and write ProxyBridge profile (v2.3.0)."""
+import argparse
 import json
 import os
 import shutil
+import sys
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+if APP_DIR not in sys.path:
+    sys.path.insert(0, APP_DIR)
+
+import modes  # noqa: E402
+
+ROOT = os.path.dirname(APP_DIR)
 ROUTING_PATH = os.path.join(ROOT, "config", "routing.json")
 APP_RULES_PATH = os.path.join(ROOT, "config", "app-rules.json")
 
@@ -287,40 +295,47 @@ def default_app_rules():
     return {"github_global": True, "apps": apps}
 
 
-def load_or_init_app_rules():
-    if os.path.exists(APP_RULES_PATH):
-        with open(APP_RULES_PATH, "r", encoding="utf-8-sig") as f:
+def _save_app_rules_to(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    os.replace(tmp, path)
+
+
+def _load_or_init_app_rules_from(path):
+    if os.path.exists(path):
+        with open(path, "r", encoding="utf-8-sig") as f:
             data = json.load(f)
         if isinstance(data, dict) and isinstance(data.get("apps"), list):
             return data
     data = default_app_rules()
-    save_app_rules(data)
+    _save_app_rules_to(path, data)
     return data
 
 
+def load_or_init_app_rules():
+    return _load_or_init_app_rules_from(APP_RULES_PATH)
+
+
 def save_app_rules(data):
-    os.makedirs(os.path.dirname(APP_RULES_PATH), exist_ok=True)
-    tmp = APP_RULES_PATH + ".tmp"
-    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-        f.write("\n")
-    os.replace(tmp, APP_RULES_PATH)
+    _save_app_rules_to(APP_RULES_PATH, data)
 
 
-def write_proxybridge_profile():
-    routing = {}
-    if os.path.exists(ROUTING_PATH):
-        with open(ROUTING_PATH, encoding="utf-8-sig") as f:
-            routing = json.load(f)
-    port = int(routing.get("local_port", 18080))
-    app_rules = load_or_init_app_rules()
+def build_profile(app_rules, port, mode="perapp", guard_processes=None):
+    """Pure builder for ProxyBridge profile.
 
-    appdata = os.environ.get("APPDATA", os.path.expandvars(r"%APPDATA%"))
-    pbdir = os.path.join(appdata, "ProxyBridge")
-    profiles = os.path.join(pbdir, "profiles")
-    os.makedirs(profiles, exist_ok=True)
+    - perapp / tun: standard per-app rules with LAN + WeChat direct exemptions.
+    - game / pure: inserts game direct rule before GitHub and disables category=='game'
+      proxy rules without mutating app_rules. In pure mode ProxyBridge is stopped
+      anyway; the profile stays game-hardened if it is ever started manually.
+    """
+    if mode not in modes.VALID_MODES:
+        raise ValueError("Unsupported mode: " + str(mode))
+
+    game_like = mode in ("game", "pure")
     profile_name = "PerApp"
-
     rules = [
         {
             "Name": "局域网/本机直连（所有程序）",
@@ -335,23 +350,63 @@ def write_proxybridge_profile():
             "ProxyConfigId": 0,
         },
         {
-            "Name": "GitHub（所有程序访问 GitHub 走代理）",
+            "Name": "微信直连（所有程序）",
             "ProcessName": "*",
-            "TargetHosts": "140.82.112.0/20; 143.55.64.0/20; 185.199.108.0/22; 192.30.252.0/22; 20.205.243.160/32; 20.205.243.161/32; 20.205.243.164/32; 20.205.243.166/32; 2a0a:a440::/29; 2606:50c0::/32",
+            "TargetHosts": "*",
             "TargetPorts": "*",
-            "TargetDomains": "github.com; *.github.com; githubusercontent.com; *.githubusercontent.com; githubassets.com; *.githubassets.com; github.io; *.github.io; github.dev; *.github.dev; ghcr.io; *.ghcr.io; git.io; github.blog; *.github.blog",
+            "TargetDomains": "*.weixin.qq.com; weixin.qq.com; *.wechat.com; wechat.com; *.wx.qq.com; wx.qq.com",
             "Protocol": "BOTH",
-            "Action": "PROXY",
-            "IsEnabled": bool(app_rules.get("github_global", True)),
+            "Action": "DIRECT",
+            "IsEnabled": True,
             "LocalhostViaProxy": False,
-            "ProxyConfigId": 1,
+            "ProxyConfigId": 0,
         },
     ]
+
+    if game_like:
+        raw_game_procs = list(
+            guard_processes if guard_processes is not None else modes.DEFAULT_GAME_GUARD_PROCESSES
+        )
+        for app in app_rules.get("apps", []):
+            if app.get("category") == "game":
+                for p in (app.get("processes") or "").split(";"):
+                    p = p.strip()
+                    if p:
+                        raw_game_procs.append(p)
+        game_procs = modes.dedup_preserve_order(raw_game_procs)
+        if game_procs:
+            rules.append({
+                "Name": "游戏纯净：游戏进程强制直连",
+                "ProcessName": "; ".join(game_procs),
+                "TargetHosts": "*",
+                "TargetPorts": "*",
+                "TargetDomains": "*",
+                "Protocol": "BOTH",
+                "Action": "DIRECT",
+                "IsEnabled": True,
+                "LocalhostViaProxy": False,
+                "ProxyConfigId": 0,
+            })
+
+    rules.append({
+        "Name": "GitHub（所有程序访问 GitHub 走代理）",
+        "ProcessName": "*",
+        "TargetHosts": "140.82.112.0/20; 143.55.64.0/20; 185.199.108.0/22; 192.30.252.0/22; 20.205.243.160/32; 20.205.243.161/32; 20.205.243.164/32; 20.205.243.166/32; 2a0a:a440::/29; 2606:50c0::/32",
+        "TargetPorts": "*",
+        "TargetDomains": "github.com; *.github.com; githubusercontent.com; *.githubusercontent.com; githubassets.com; *.githubassets.com; github.io; *.github.io; github.dev; *.github.dev; ghcr.io; *.ghcr.io; git.io; github.blog; *.github.blog",
+        "Protocol": "BOTH",
+        "Action": "PROXY",
+        "IsEnabled": bool(app_rules.get("github_global", True)),
+        "LocalhostViaProxy": False,
+        "ProxyConfigId": 1,
+    })
 
     for app in app_rules.get("apps", []):
         procs = (app.get("processes") or "").strip()
         if not procs:
             continue
+        is_game = app.get("category") == "game"
+        enabled = False if (game_like and is_game) else bool(app.get("enabled", False))
         rules.append({
             "Name": app.get("name") or app.get("id") or "未命名程序",
             "ProcessName": procs,
@@ -360,12 +415,12 @@ def write_proxybridge_profile():
             "TargetDomains": "*",
             "Protocol": "BOTH",
             "Action": "PROXY",
-            "IsEnabled": bool(app.get("enabled", False)),
+            "IsEnabled": enabled,
             "LocalhostViaProxy": False,
             "ProxyConfigId": 1,
         })
 
-    profile = {
+    return {
         "Version": "1.0",
         "Name": profile_name,
         "IsTrafficLoggingEnabled": True,
@@ -392,7 +447,48 @@ def write_proxybridge_profile():
         "LogFilters": [],
     }
 
-    with open(os.path.join(ROOT, "config", "proxybridge-profile.json"), "w", encoding="utf-8", newline="\n") as f:
+
+def write_proxybridge_profile(mode=None, root=None):
+    if root is None:
+        effective_root = ROOT
+        routing_path = ROUTING_PATH
+        app_rules_path = APP_RULES_PATH
+    else:
+        effective_root = os.path.abspath(root)
+        routing_path = os.path.join(effective_root, "config", "routing.json")
+        app_rules_path = os.path.join(effective_root, "config", "app-rules.json")
+
+    modes_cfg = modes.load_modes(effective_root)
+    effective_mode = modes_cfg["mode"] if mode is None else mode
+    if effective_mode not in modes.VALID_MODES:
+        raise ValueError("Unsupported mode: " + str(effective_mode))
+
+    routing = {}
+    if os.path.exists(routing_path):
+        try:
+            with open(routing_path, "r", encoding="utf-8-sig") as rf:
+                routing = json.load(rf)
+        except Exception:
+            routing = {}
+    port = int(routing.get("local_port", 18080))
+    app_rules = _load_or_init_app_rules_from(app_rules_path)
+
+    profile = build_profile(
+        app_rules,
+        port,
+        mode=effective_mode,
+        guard_processes=modes_cfg["game_guard"]["processes"],
+    )
+
+    appdata = os.environ.get("APPDATA", os.path.expandvars(r"%APPDATA%"))
+    pbdir = os.path.join(appdata, "ProxyBridge")
+    profiles = os.path.join(pbdir, "profiles")
+    os.makedirs(profiles, exist_ok=True)
+    profile_name = "PerApp"
+
+    cfg_out = os.path.join(effective_root, "config", "proxybridge-profile.json")
+    os.makedirs(os.path.dirname(cfg_out), exist_ok=True)
+    with open(cfg_out, "w", encoding="utf-8", newline="\n") as f:
         json.dump(profile, f, ensure_ascii=False, indent=2)
 
     target = os.path.join(profiles, profile_name + ".pbprofile")
@@ -405,7 +501,7 @@ def write_proxybridge_profile():
     settings = {}
     if os.path.exists(settings_path):
         try:
-            with open(settings_path, encoding="utf-8-sig") as sf:
+            with open(settings_path, "r", encoding="utf-8-sig") as sf:
                 settings = json.load(sf)
         except Exception:
             settings = {}
@@ -419,5 +515,9 @@ def write_proxybridge_profile():
 
 
 if __name__ == "__main__":
-    t = write_proxybridge_profile()
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--mode", choices=modes.VALID_MODES, default=None)
+    ap.add_argument("--root", default=None)
+    args = ap.parse_args()
+    t = write_proxybridge_profile(mode=args.mode, root=args.root)
     print("profile written:", t)

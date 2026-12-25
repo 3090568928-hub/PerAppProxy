@@ -1,90 +1,118 @@
-# PerAppProxy 分应用代理（No-TUN）使用说明
+# PerAppProxy v2.3.0 — Windows 四模式互斥分流代理
 
-> **开箱即用安装包下载**：请直接前往右侧 **Releases** 页面下载 [Releases 最新版](https://github.com/3090568928-hub/PerAppProxy/releases/latest) 中的 `PerAppProxy-v2.2.1-Windows-x64.zip`（已内置免安装 Python 3.12、sing-box 1.14.3 与 ProxyBridge 4.4.0 安装包，解压后双击 `1-安装并启动.bat` 即可使用）。
+> **开箱即用安装包下载**：请直接前往右侧 **Releases** 页面下载 [Releases 最新版](https://github.com/3090568928-hub/PerAppProxy/releases/latest) 中的 `PerAppProxy-v2.3.0-Windows-x64.zip`（已内置免安装 Python 3.12、`sing-box 1.14.3`、`wintun.dll`、开源分流规则集 `.srs` 与 `ProxyBridge 4.4.0` 安装包，解压后双击 `1-安装并启动.bat` 即可使用）。
 
-**PerAppProxy** 是一款轻量、干净的 Windows 10/11 (64位) **按程序分流代理工具**：
+**PerAppProxy** 是一款轻量、安全、零私人数据的 Windows 10/11 (64位) **四模式互斥分流代理工具**：
 
-- **想让谁走代理，就开谁的开关**：微信、QQ、国内网游、网银、局域网设备全部保持原样直连，互不干扰。
-- **不建 TUN 虚拟网卡、不改 Windows 系统代理**：彻底告别传统代理软件开全局/开 TUN 导致的国内软件断网、游戏高延迟、局域网连不上等问题。
-- **开箱即用、零环境依赖**：已内置官方免安装 Python 运行环境、`sing-box 1.14.3` 代理内核与 `ProxyBridge 4.4.0` 安装包，无需额外安装任何依赖。
-- **零私人数据**：本压缩包不含任何预设账号或节点，所有配置仅保存在你自己的电脑本地目录中。
+- **四种互斥模式一键切换**：日常「分应用」不建 TUN 不改系统代理；需要接管终端/不支持代理软件时切「全域 TUN」；打游戏且保留 AI 工具在线切「游戏·保AI」；面对最严反作弊软件切「游戏·零驱动」彻底卸载虚拟网卡与代理驱动。
+- **开箱即用、零环境依赖**：内置官方 Python 3.12 Embeddable、`sing-box 1.14.3`、`Wintun`、`sing-geosite/geoip` 二进制规则集与 `ProxyBridge 4.4.0`。
+- **企业级安全与自愈加固**：提权助手结果隔离至管理员保护目录、NTFS ACL 回读校验、全路径链符号链接/Junction 拦截、Web UI 同源防跨站校验、断电开机异常巡检与 `recover` 幂等自愈、TUN IPv6/AAAA/53 端口防泄漏。
+- **零私人数据**：不含任何预设账号或节点，所有配置仅保存在你自己的电脑本地目录中。
 
 ---
 
-## 一、3 分钟快速上手
+## 一、四模式互斥切换（v2.3.0 核心升级）
+
+由常驻守护控制器 `controller.ps1` 作为唯一状态机属主管理（配置文件 `config\modes.json`，切换过程持有明确过渡态，防止守护线程竞态）：
+
+| 模式 ID | 界面名称 | 网卡 / 驱动状态 | `sing-box` 内核状态 | 适用场景 |
+|---|---|---|---|---|
+| `perapp`（默认） | **分应用** | ProxyBridge 运行，无 Wintun | 用户态 `127.0.0.1:18080/9090` | 日常主力；仅勾选程序走代理，微信/QQ/网游/局域网全部直连 |
+| `tun` | **全域 TUN** | 停 ProxyBridgeSvc，启 Wintun (`PerAppTun`) | 提权运行（排除 9 段 LAN + 国内分流） | 接管不支持代理参数的终端/命令行/桌面程序 |
+| `game` | **游戏·保AI** | 清 Wintun 与 PnP 幽灵，恢复 ProxyBridgeSvc | 用户态 `127.0.0.1:18080/9090` | 游戏进程置顶强制直连、`game` 类代理规则临时关闭，AI/微信保持在线 |
+| `pure`（新增） | **游戏·零驱动** | 清 Wintun/PnP **且**停 `ProxyBridge.exe` + `ProxyBridgeSvc`（Manual+Stopped，零驱动/零 WFP） | 保留**纯用户态无驱动** `127.0.0.1:18080/9090` | 极严反作弊场景，同时仍可供浏览器/工具手动填显式代理 |
+
+### 命令行切换模式
+
+```powershell
+# 退出码 0 表示成功抵达目标模式且未发生回滚
+powershell -NoProfile -ExecutionPolicy Bypass -File .\app\set-mode.ps1 -Mode perapp|tun|game|pure [-TimeoutSec 60]
+```
+
+> 控制台顶部还提供 **「游戏自动守护」** 开关：开启后在 `tun` 模式下检测到指定游戏进程会自动切到 `game` 模式，退出后按设置提示或自动恢复。
+
+---
+
+## 二、v2.3.0 红队安全与自愈加固
+
+1. **彻底消灭高权写低权目录（防 Symlink / Junction 提权覆盖）**
+   - 提权助手 `app\tun\tun-helper.ps1` **不再向用户目录写入或删除任何文件**；执行结果固定写入管理员保护目录 `%ProgramData%\PerAppProxy\run\tun-result.json`。
+   - 动作枚举严格白名单（精确大小写）：`start | stop | restart | bare | restore | recover`。
+   - 读取 `state\tun-request.json`、`config\sing-box.tun.json`、`config\rules\*.srs` 前，对盘符根到目标文件的整条路径链逐级检查 `FileAttributes.ReparsePoint` 与 `LinkType`，发现任何符号链接或 Junction 立即拒绝执行并记录日志。
+   - `app\setup-elevated.ps1` 自动将 `%ProgramData%\PerAppProxy\`、`rules\`、`run\`、`logs\`、`install.json` 及 `run\` 既有文件固化为 `SYSTEM/Administrators` 完全控制、`Users` 只读/读执行，并执行回读校验（存在任意非管理员写 ACE 即中止安装）。
+2. **Web UI 防跨站加固（CSRF 防护）**
+   - 所有 `POST` 写接口在 `Host`（`127.0.0.1`/`localhost`）+ `X-UI-Token` 校验之外，强制拒绝 `Sec-Fetch-Site: cross-site`，并校验 `Origin` / `Referer` 必须为本机回环且同端口（拒绝 `Origin: null` 与跨端口/外站来源）。
+3. **断电 / 崩溃开机幂等自愈（`recover`）**
+   - 控制器启动首轮执行异常巡检（孤儿 `PerAppTun` 网卡、`SWD\WINTUN*` 幽灵设备、僵尸提权 `sing-box`、`ProxyBridgeSvc` 卡在 `Stopped/Manual`、上次过渡中断），仅在检测到异常时调用 `recover` 幂等清理并恢复到安全的 `perapp` 状态。
+4. **TUN IPv6 / DNS 防泄漏加固**
+   - `PerAppTun` 同时接管 IPv4（`198.18.0.1/30`）与 IPv6（`fdfe:dcba:9876::1/126`）路由，防止双栈 IPv6 或系统 SMHNR 绕过分流。
+   - 分流 DNS 强制 `strategy: ipv4_only` 并显式拒绝 `AAAA` 查询，禁止 `local` DNS 回环。
+   - 路由首部同时劫持 `protocol: dns` 与目标端口 `53`，在局域网/私网直连豁免后拒绝公网 IPv6 流量，引导应用回退至受控 IPv4 分流。
+   - `Test-TunConfig` 白名单扩展支持 `vless` / `trojan` / `vmess` / `shadowsocks` 四协议出站，同时严格拦截非法出站与越界路径键。
+5. **保留 v2.2.1 便携版修复**
+   - 完整保留 `ui_server.py` 双层单实例防误判修复（`/api/health` 校验 `app == "PerAppProxyUI"` 且 `pid` 匹配 + 排除 `CabinetWClass`/`ExploreWClass` + 精确匹配窗口标题 + `logs/ui-error.log` 异常落盘）。
+
+---
+
+## 三、3 分钟快速上手
 
 ### 第 1 步：解压到固定位置
 将整个 `PerAppProxy` 文件夹解压到一个**长期不移动的位置**（推荐 `D:\PerAppProxy` 或 `C:\PerAppProxy`）。
-> 不要直接在压缩包里双击运行，也不要安装完后再随意把整个文件夹拖走（移动文件夹后重新运行一次「1-安装并启动.bat」即可自动修复路径）。
+> 不要直接在压缩包里双击运行；移动文件夹后重新运行一次 `1-安装并启动.bat` 即可自动修复路径（保留原有节点与开关）。
 
 ### 第 2 步：一键安装并启动
 1. 双击文件夹里的 **`1-安装并启动.bat`**。
-2. 弹出 Windows 管理员权限提示（UAC）时点 **「是」**（用于安装开源的 ProxyBridge 驱动和系统服务）。
-3. 等待约 5–10 秒，脚本会自动完成：
-   - 安装 `ProxyBridge 4.4.0`（WinDivert 进程分流服务）
-   - 创建桌面快捷方式：**「PerAppProxy 控制台」** 和 **「ProxyBridge 分应用规则」**
-   - 注册开机静默自启（托盘常驻，不弹窗打扰）
-   - 自动弹出 **PerAppProxy 控制台** 界面
+2. 弹出 Windows 管理员权限提示（UAC）时点 **「是」**（安装 `ProxyBridge 4.4.0` 驱动、部署四模式提权助手到 `%ProgramFiles%\PerAppProxy`、固化 `%ProgramData%\PerAppProxy` NTFS 权限并注册按需任务 `\PerAppProxy-Tun`；**日常切换模式零 UAC 弹窗**）。
+3. 等待约 5–10 秒，自动创建桌面快捷方式 **「PerAppProxy 控制台」** 与 **「ProxyBridge 分应用规则」**，注册开机静默自启，并自动弹出控制台。
+
+> **老版本（v2.2.0 / v2.2.1）升级提示**：解压覆盖到原目录后，请双击运行一次 **`1-安装并启动.bat`** 以完成 v2.3.0 提权助手、规则集与 ProgramData 安全权限部署；你原有的 `config\nodes.txt`、`config\routing.json` 和分应用开关会自动保留。
 
 ### 第 3 步：导入你自己的节点
-1. 在控制台点击右上角绿色按钮 **「管理节点」**（首次使用直接点页面中间的「立即粘贴 / 导入节点」）。
-2. 选择以下任意一种方式导入（也可以两种同时用）：
-   - **方式 A（最推荐，不用装其他软件）**：把你自己的节点分享链接粘贴到输入框，**一行一条**，支持：
-     - `vless://...`（支持 Reality / TLS / TCP / WS / gRPC / HTTPUpgrade）
-     - `trojan://...`
-     - `vmess://...`
-     - `ss://...`（Shadowsocks）
-     - 也支持直接粘贴 Base64 编码的节点列表
-   - **方式 B（如果你电脑上已有 v2rayN）**：在下方「v2rayN 安装目录」填入你电脑上 v2rayN 文件夹路径（例如 `D:\Tools\v2rayN`，里面有 `guiConfigs\guiNDB.db`），系统会只读同步其中的节点。
-3. 点击 **「保存并启动内核」**。系统会自动校验配置并在 1 秒内启动本地代理核心（监听 `127.0.0.1:18080`）。
-4. 点击顶部 **「双线体检」**，看到「代理 Google 204 成功」且「国内直连正常」就说明全部跑通了！
+1. 点击控制台右上角绿色按钮 **「管理节点」**（首次使用直接点页面中间「立即粘贴 / 导入节点」）。
+2. 选择任意方式（可同时使用）：
+   - **方式 A（推荐）**：粘贴你自己的分享链接（一行一条），支持 `vless://`（Reality / TLS / TCP / WS / gRPC / HTTPUpgrade）、`trojan://`、`vmess://`、`ss://`，或直接粘贴 Base64 订阅列表。
+   - **方式 B（可选）**：如果你本机已有 v2rayN，在「v2rayN 安装目录」填入对应路径（目录内含 `guiConfigs\guiNDB.db`），只读同步节点。
+3. 点击 **「保存并启动内核」**，随后点顶部 **「双线体检」** 确认代理与直连均正常。
 
-### 第 4 步：选择哪些程序走代理
-1. 点击左侧菜单 **「分应用开关」**。
-2. 界面会自动列出你电脑上已安装的常见程序（Chrome、Edge、Steam、Telegram、VS Code 等），**打开开关 = 走代理，关闭开关 = 直连**。
-3. 如果想给列表里没有的软件开代理：
-   - 点右上角 **「添加本机程序」** → 自动扫描你电脑开始菜单和正在运行的窗口 → 搜索名字点一下即可加入并开启，不需要自己去翻目录找 `.exe`。
-4. **顶部自带两条保护规则**：
-   - `局域网直连 · 始终保护`：所有访问 `127.x`、`192.168.x`、`10.x`、`172.16.x` 等局域网和本机的流量永远直连。
-   - `GitHub 全局走代理`：默认开启，电脑上任何程序（浏览器、Git、命令行等）访问 GitHub 都会自动走代理，不需要单独为它开全局。
+### 第 4 步：选择程序开关或切换模式
+- **分应用开关**：开 = 走代理，关 = 直连；右上角「添加本机程序」可自动扫描开始菜单与运行窗口；顶部自带 `局域网直连 · 始终保护` 与 `GitHub 全局走代理`。
+- **四模式切换**：顶部直接点击 `分应用` / `全域 TUN` / `游戏·保AI` / `游戏·零驱动`。
 
 ---
 
-## 二、日常使用小技巧
+## 四、常见问题与应急恢复
 
-- **0ms 无感切节点**：填入 2 个及以上节点后，在「节点与概览」里直接点任意节点卡片即可实时热切换，不重启内核、不断开正在进行的工作；系统还会自动生成一个 **「自动择优 (auto-best)」** 分组，自动挑选延迟最低的可用节点。
-- **全节点测速**：点顶部「全节点测速」可并发检测所有节点延迟。
-- **托盘常驻**：关闭控制台窗口不会断网！代理核心与 ProxyBridge 都在右下角系统托盘静默运行，双击托盘图标或桌面「PerAppProxy 控制台」随时再打开。
-- **规则生效说明**：切换某个程序的「走代理 / 直连」开关后，**约 1 秒内自动生效（对新建立的连接生效）**；如果是浏览器里已经打开的旧标签页，刷新一下页面即可按新规则走。
-- **供命令行/第三方软件手动指定代理**：本机固定提供混合代理端口 `http://127.0.0.1:18080` 和 `socks5://127.0.0.1:18080`（仅监听本机回环 `127.0.0.1`，局域网其他设备无法连入，安全放心）。
-
----
-
-## 三、常见问题排查
-
-| 现象 | 排查方法 |
+| 现象 | 排查 / 解决方法 |
 |---|---|
-| 安装时杀毒软件拦截 WinDivert / ProxyBridge | ProxyBridge 使用开源的 WinDivert 网络过滤驱动（所有进程级分流工具的原理都一样），如遇误报请放行 `C:\Program Files\ProxyBridge\` 与本目录即可。 |
-| 点「双线体检」提示代理失败 | 1. 确认你粘贴的节点本身有效且未过期；<br>2. 点击左侧「运行日志」查看 `sing-box 内核 (core.log)` 里的具体报错信息；<br>3. 检查本机防火墙是否阻止了 `app\sing-box.exe` 出网。 |
-| 电脑里装了 v2rayN / Clash，一起开会冲突吗？ | **不要同时开启其它代理软件的 TUN 模式或 Windows 系统代理**。如果只用 v2rayN 来更新订阅/管理节点，请关闭 v2rayN 的 TUN 和系统代理，把分流交给 PerAppProxy 即可。 |
-| 移动了 `PerAppProxy` 文件夹后打不开 | 移动文件夹后，双击新目录里的 **`1-安装并启动.bat`** 重新跑一遍即可自动更新快捷方式与自启路径（你的节点和开关配置都会保留）。 |
-| 想给某个程序的多个子进程都走代理 | 在控制面板点顶部 **「ProxyBridge」**（或桌面「ProxyBridge 分应用规则」），菜单 `代理(P) → 代理规则` 可进行更精细的进程名、目标域名、端口级自定义。 |
+| 安全软件拦截 WinDivert / ProxyBridge / Wintun | 属透明分流与虚拟网卡正常驱动组件，放行 `C:\Program Files\ProxyBridge\`、`C:\Program Files\PerAppProxy\` 与本目录即可。 |
+| 双线体检提示代理不通 | 确认节点链接有效未过期；在左侧「运行日志」查看 `core.log` / `controller.log` / `tun-helper.log`。 |
+| 切到「游戏·零驱动」后部分程序需代理 | 该模式已停止全部虚拟网卡与代理驱动，仅保留本地显式端口 `http://127.0.0.1:18080` 与 `socks5://127.0.0.1:18080`。 |
+| 同时安装了 v2rayN / Clash | **请勿同时开启其他代理软件的 TUN 模式或 Windows 系统代理**，避免全局接管冲突。 |
+| 移动了文件夹位置 | 在新位置重新双击 `1-安装并启动.bat` 即可自动更新快捷方式、任务与路径。 |
+
+### 应急恢复为默认分应用模式（管理员 PowerShell）
+
+```powershell
+Get-Process sing-box -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$env:ProgramFiles\PerAppProxy\*" -or -not $_.Path } | Stop-Process -Force
+Set-Service ProxyBridgeSvc -StartupType Automatic; Start-Service ProxyBridgeSvc
+Set-Content ".\config\modes.json" '{"version":1,"mode":"perapp"}' -Encoding ascii
+New-Item ".\state\restart.flag" -Force | Out-Null
+```
 
 ---
 
-## 四、完全卸载
+## 五、完全卸载
 
-如果以后不想用了，**一步干净卸载，不留残留**：
-
-1. 双击文件夹里的 **`2-完全卸载.bat`**，在弹出的管理员确认里点「是」。
-2. 脚本会自动停止所有进程、卸载 ProxyBridge 服务与 WinDivert 驱动、删除计划任务、开机自启项与桌面快捷方式。
-3. 卸载提示完成后，直接删除整个 `PerAppProxy` 文件夹即可。
+1. 双击文件夹里的 **`2-完全卸载.bat`**，在管理员确认里点「是」。
+2. 脚本会自动停止提权 TUN 核心并恢复服务、移除 `\PerAppProxy-Tun` 与 `\PerAppProxy-Controller` 计划任务、停止本地控制器/内核/面板、删除 `%ProgramFiles%\PerAppProxy` 与 `%ProgramData%\PerAppProxy`、静默卸载 ProxyBridge 服务与 WinDivert 驱动，并清理开机自启项与桌面快捷方式。
+3. 完成后直接删除整个 `PerAppProxy` 文件夹即可。
 
 ---
 
-## 五、开源组件致谢
+## 六、开源组件致谢
 
-本工具打包集成的底层核心均为知名开源项目原版发布文件：
 - **ProxyBridge** v4.4.0（MIT License）— Windows 进程级透明分流（基于 WinDivert）
 - **sing-box** v1.14.3（GPL-3.0）— 高性能通用代理内核与 Clash API 控制面
+- **Wintun** — 高性能 Windows 虚拟网卡驱动
+- **sing-geosite / sing-geoip** — 开源二进制分流规则集（`config\rules\*.srs`）
 - **Python** 3.12.10 Embeddable Package（PSF License）— 官方 Windows 免安装运行时

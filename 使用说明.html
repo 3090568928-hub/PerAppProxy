@@ -3,149 +3,147 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>PerAppProxy 分应用代理（No-TUN）使用说明</title>
+<title>PerAppProxy v2.3.0 使用说明 · Windows 四模式互斥分流代理</title>
 <style>
   :root {
-    --bg: #0b1120;
-    --card: #131d33;
-    --card2: #182542;
-    --border: rgba(148, 163, 184, 0.18);
-    --text: #f1f5f9;
-    --muted: #94a3b8;
-    --sky: #38bdf8;
-    --green: #22c55e;
-    --amber: #f59e0b;
+    --bg: #f8fafc; --card: #ffffff; --text: #0f172a; --muted: #475569;
+    --border: #e2e8f0; --accent: #0284c7; --green: #16a34a; --green-bg: #f0fdf4;
+    --amber-bg: #fffbeb; --amber-bd: #fde68a; --amber: #92400e;
+    --purple-bg: #f5f3ff; --purple: #6d28d9;
   }
   * { box-sizing: border-box; }
-  body {
-    margin: 0;
-    background: var(--bg);
-    color: var(--text);
-    font-family: "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
-    line-height: 1.7;
-    font-size: 14.5px;
-  }
-  .wrap { max-width: 880px; margin: 0 auto; padding: 36px 24px 64px; }
-  .hero {
-    background: linear-gradient(135deg, rgba(56,189,248,0.16), rgba(34,197,94,0.12));
-    border: 1px solid rgba(56,189,248,0.32);
-    border-radius: 16px;
-    padding: 28px 30px;
-    margin-bottom: 26px;
-  }
-  .hero h1 { margin: 0 0 8px; font-size: 25px; letter-spacing: -0.01em; }
-  .hero p { margin: 0; color: #cbd5e1; }
-  .badges { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
-  .badge {
-    font-size: 12px; font-weight: 600; padding: 3px 10px; border-radius: 999px;
-    background: rgba(56,189,248,0.15); color: var(--sky); border: 1px solid rgba(56,189,248,0.28);
-  }
-  .badge.g { background: rgba(34,197,94,0.15); color: var(--green); border-color: rgba(34,197,94,0.3); }
-  h2 {
-    margin: 28px 0 12px; font-size: 18px; color: #fff;
-    padding-bottom: 6px; border-bottom: 1px solid var(--border);
-  }
-  .steps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
-  .step {
-    background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px;
-  }
-  .step-num {
-    display: inline-block; font-size: 11px; font-weight: 700; color: #082f49; background: var(--sky);
-    padding: 2px 8px; border-radius: 999px; margin-bottom: 8px;
-  }
-  .step h3 { margin: 0 0 6px; font-size: 15px; }
-  .step p, .step ul { margin: 0; color: #cbd5e1; font-size: 13.5px; }
-  .step ul { padding-left: 18px; margin-top: 6px; }
-  .card {
-    background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 18px 20px; margin: 12px 0;
-  }
-  code {
-    font-family: "Cascadia Mono", Consolas, monospace; font-size: 12.5px;
-    background: rgba(15,23,42,0.85); color: #7dd3fc; padding: 2px 6px; border-radius: 5px;
-  }
-  table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 13.5px; }
+  body { margin: 0; font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--text); line-height: 1.65; font-size: 14px; }
+  .wrap { max-width: 920px; margin: 0 auto; padding: 36px 22px 60px; }
+  .hero { background: linear-gradient(135deg, #0f172a, #1e293b); color: #fff; border-radius: 16px; padding: 30px 32px; margin-bottom: 24px; }
+  .hero h1 { margin: 0 0 8px; font-size: 26px; letter-spacing: -0.02em; }
+  .hero p { margin: 0; color: #cbd5e1; font-size: 14.5px; }
+  .badges { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+  .badge { font-size: 12px; padding: 4px 10px; border-radius: 999px; background: rgba(56, 189, 248, 0.18); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.35); }
+  .badge.g { background: rgba(34, 197, 94, 0.18); color: #86efac; border-color: rgba(34, 197, 94, 0.35); }
+  .badge.p { background: rgba(167, 139, 250, 0.2); color: #ddd6fe; border-color: rgba(167, 139, 250, 0.4); }
+  h2 { font-size: 18px; margin: 28px 0 12px; padding-bottom: 6px; border-bottom: 2px solid var(--border); }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 18px 20px; margin-bottom: 14px; }
+  .steps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .modes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
+  .step, .mode { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; }
+  .step-num { display: inline-block; font-size: 11px; font-weight: 700; color: #fff; background: var(--accent); padding: 2px 8px; border-radius: 999px; margin-bottom: 6px; }
+  .mode-tag { display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; margin-bottom: 6px; background: #e0f2fe; color: #0369a1; }
+  .mode-tag.g { background: var(--green-bg); color: var(--green); }
+  .mode-tag.p { background: var(--purple-bg); color: var(--purple); }
+  .mode-tag.w { background: var(--amber-bg); color: var(--amber); }
+  .step h3, .mode h3 { margin: 0 0 6px; font-size: 15px; }
+  .step p, .mode p { margin: 0; color: var(--muted); font-size: 13px; }
+  code { font-family: "Cascadia Code", Consolas, monospace; font-size: 12.5px; background: #f1f5f9; padding: 2px 6px; border-radius: 5px; color: #0f172a; }
+  pre { background: #0f172a; color: #e2e8f0; padding: 12px 14px; border-radius: 10px; overflow-x: auto; font-size: 12.5px; margin: 10px 0 0; }
+  pre code { background: transparent; color: inherit; padding: 0; }
+  .tip { background: var(--amber-bg); border: 1px solid var(--amber-bd); color: var(--amber); border-radius: 10px; padding: 12px 16px; font-size: 13px; margin-top: 12px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
   th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
-  th { color: var(--muted); font-size: 12px; background: var(--card2); }
-  tr:last-child td { border-bottom: none; }
-  .tip {
-    background: rgba(245,158,11,0.10); border-left: 3px solid var(--amber);
-    padding: 12px 16px; border-radius: 8px; margin: 14px 0; color: #fde68a; font-size: 13.5px;
-  }
-  .foot { margin-top: 32px; color: var(--muted); font-size: 12.5px; text-align: center; }
-  @media (max-width: 720px) { .steps { grid-template-columns: 1fr; } }
+  th { background: #f8fafc; font-weight: 600; }
+  .foot { text-align: center; color: #64748b; font-size: 12px; margin-top: 32px; }
+  @media (max-width: 680px) { .steps, .modes { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>
 <div class="wrap">
   <div class="hero">
-    <h1>PerAppProxy · Windows 分应用代理（No-TUN）</h1>
-    <p>想让哪个软件走代理就开哪个，其他国内软件、微信、游戏、局域网设备全部保持原样直连。不建虚拟网卡、不改系统代理、免装环境、开箱即用。</p>
+    <h1>PerAppProxy v2.3.0 使用说明</h1>
+    <p>Windows 四模式互斥分流代理：分应用 / 全域 TUN / 游戏·保AI / 游戏·零驱动，带红队安全加固与开机自愈。</p>
     <div class="badges">
       <span class="badge g">Windows 10 / 11 (64位)</span>
-      <span class="badge">内置免安装 Python + sing-box 1.14.3</span>
-      <span class="badge">ProxyBridge 4.4.0 进程分流</span>
+      <span class="badge">四模式互斥一键切换</span>
+      <span class="badge p">安全 ACL + 防跨站 + IPv6 防泄漏</span>
       <span class="badge g">零预设私人信息</span>
     </div>
   </div>
 
-  <h2>一、4 步快速上手（约 3 分钟）</h2>
+  <h2>一、四种互斥模式</h2>
+  <div class="modes">
+    <div class="mode">
+      <span class="mode-tag g">默认 · perapp</span>
+      <h3>分应用（No-TUN）</h3>
+      <p>ProxyBridge 按程序分流，无虚拟网卡、不改系统代理。微信、QQ、网游、局域网设备全部保持直连。</p>
+    </div>
+    <div class="mode">
+      <span class="mode-tag">接管 · tun</span>
+      <h3>全域 TUN（智能分流）</h3>
+      <p>停用 ProxyBridgeSvc 并启用 <code>PerAppTun</code>，排除 9 段局域网 + 国内分流；IPv6 接管 + AAAA/53/IPv6 reject 防泄漏。</p>
+    </div>
+    <div class="mode">
+      <span class="mode-tag w">游戏 · game</span>
+      <h3>游戏·保AI</h3>
+      <p>清理 Wintun 虚拟网卡，游戏进程置顶强制直连并临时关闭游戏类代理规则，AI 工具与微信照常在线。</p>
+    </div>
+    <div class="mode">
+      <span class="mode-tag p">新增 · pure</span>
+      <h3>游戏·零驱动</h3>
+      <p>停全部虚拟网卡与 ProxyBridge 驱动/服务（最严反作弊适用），仅保留纯用户态显式代理端口 <code>127.0.0.1:18080</code>。</p>
+    </div>
+  </div>
+  <div class="card">
+    命令行切换：
+    <pre><code>powershell -NoProfile -ExecutionPolicy Bypass -File .\app\set-mode.ps1 -Mode perapp|tun|game|pure</code></pre>
+  </div>
+
+  <h2>二、4 步快速上手（约 3 分钟）</h2>
   <div class="steps">
     <div class="step">
       <span class="step-num">第 1 步</span>
       <h3>解压到固定目录</h3>
-      <p>把整个 <code>PerAppProxy</code> 文件夹解压到长期不移动的位置，例如 <code>D:\PerAppProxy</code>。不要直接在压缩包里双击运行。</p>
+      <p>将 <code>PerAppProxy</code> 解压到长期不移动的位置（如 <code>D:\PerAppProxy</code>），不要直接在压缩包内运行。</p>
     </div>
     <div class="step">
       <span class="step-num">第 2 步</span>
       <h3>一键安装并启动</h3>
-      <p>双击目录里的 <code>1-安装并启动.bat</code>，弹出管理员确认点<strong>「是」</strong>，约 5–10 秒自动装好驱动、建好桌面快捷方式并弹出控制台。</p>
+      <p>双击 <code>1-安装并启动.bat</code>，点一次管理员确认<strong>「是」</strong>，自动装好驱动、提权助手、安全权限、快捷方式并打开控制台。日常切模式免 UAC。</p>
     </div>
     <div class="step">
       <span class="step-num">第 3 步</span>
       <h3>粘贴你自己的节点</h3>
-      <p>在控制台点右上角<strong>「管理节点」</strong>，粘贴你自己的 <code>vless://</code> / <code>trojan://</code> / <code>vmess://</code> / <code>ss://</code> 链接（一行一条，或填本机 v2rayN 目录），点<strong>「保存并启动内核」</strong>。</p>
+      <p>点击右上角<strong>「管理节点」</strong>，粘贴 <code>vless://</code> / <code>trojan://</code> / <code>vmess://</code> / <code>ss://</code> 链接（或填本机 v2rayN 目录），点<strong>「保存并启动内核」</strong>。</p>
     </div>
     <div class="step">
       <span class="step-num">第 4 步</span>
-      <h3>勾选走代理的程序</h3>
-      <p>点左侧<strong>「分应用开关」</strong>，想让哪个软件走代理就打开开关；未列出程序全部直连。点右上角<strong>「添加本机程序」</strong>可自动扫描并加入任意软件。</p>
+      <h3>开关程序或切模式</h3>
+      <p>在左侧<strong>「分应用开关」</strong>按需开启，或用顶部四档切换条随时切换模式；点击「双线体检」一键验证代理与直连。</p>
     </div>
   </div>
 
   <div class="tip">
-    <strong>重要提醒：</strong>请勿同时开启其他代理软件（如 v2rayN、Clash）的 <strong>TUN 模式</strong> 或 <strong>Windows 系统代理</strong>，以免全局接管流量导致分流失效。
+    <strong>升级与共存提醒：</strong>已安装 v2.2.x 的用户覆盖更新后请双击运行一次 <code>1-安装并启动.bat</code> 以部署新提权助手与安全权限（原有节点与开关保留）。请勿同时开启其他代理软件的 TUN 模式或 Windows 系统代理。
   </div>
 
-  <h2>二、核心特性与日常操作</h2>
+  <h2>三、红队安全与自愈加固（v2.3.0）</h2>
   <div class="card">
     <ul style="margin:0;padding-left:20px;">
-      <li><strong>0ms 无感切节点：</strong>导入 2 个及以上节点后，点击任意节点卡片即可实时热切换，不断开当前连接；同时自动提供 <code>自动择优 (auto-best)</code> 延迟优选组。</li>
-      <li><strong>内置双线保护：</strong>局域网/本机地址永远直连；<code>GitHub 全局走代理</code> 默认开启，任何浏览器或开发工具访问 GitHub 自动加速。</li>
-      <li><strong>后台静默运行：</strong>关闭控制面板窗口不会断网，程序在右下角系统托盘常驻并自动守护内核（异常退出 2–3 秒自动重启）。</li>
-      <li><strong>本地标准代理端口：</strong>仅监听本机回环 <code>127.0.0.1:18080</code>（HTTP + SOCKS5 混合），可供命令行或其他需要手动填代理的工具使用。</li>
-      <li><strong>双线体检与测速：</strong>顶部按钮支持一键并发测速，以及并行检测代理 Google 204、代理出口 IP 与国内百度直连。</li>
+      <li><strong>高权隔离写保护：</strong>提权助手结果固定写 <code>%ProgramData%\PerAppProxy\run\tun-result.json</code>（SYSTEM/Admins 完全控制、Users 只读），不再向用户目录写入任何文件。</li>
+      <li><strong>路径链防符号链接劫持：</strong>读取请求、配置与 <code>.srs</code> 规则前逐级校验 <code>ReparsePoint</code> / <code>LinkType</code>，发现 Symlink/Junction 立即拒绝并记日志。</li>
+      <li><strong>Web UI 防跨站：</strong>所有 <code>POST</code> 接口强制校验 loopback <code>Host</code>、<code>X-UI-Token</code>、同源同端口 <code>Origin</code>/<code>Referer</code> 并拦截 <code>Sec-Fetch-Site: cross-site</code>。</li>
+      <li><strong>开机异常巡检与自愈：</strong>启动首轮巡检孤儿网卡、Wintun 幽灵设备、僵尸提权内核、服务卡死与过渡中断，仅异常时触发 <code>recover</code> 幂等恢复 <code>perapp</code>。</li>
+      <li><strong>TUN 防泄漏：</strong>IPv6 路由接管 + <code>ipv4_only</code> + 拒绝 <code>AAAA</code> + 劫持 <code>protocol: dns</code> 与端口 <code>53</code> + 公网 IPv6 reject。</li>
+      <li><strong>保留 v2.2.1 修复：</strong>双层探活 <code>/api/health</code> 并排除资源管理器窗口，避免开着 <code>PerAppProxy</code> 文件夹时控制台打不开。</li>
     </ul>
   </div>
 
-  <h2>三、常见问题</h2>
+  <h2>四、常见问题</h2>
   <div class="card" style="padding:0;overflow:hidden">
     <table>
       <thead><tr><th style="width:32%">现象</th><th>解决方法</th></tr></thead>
       <tbody>
-        <tr><td>安全软件提示拦截 WinDivert / ProxyBridge</td><td>ProxyBridge 通过开源 WinDivert 驱动实现按进程分流，属正常机制，在安全软件中放行 <code>C:\Program Files\ProxyBridge\</code> 与本目录即可。</td></tr>
-        <tr><td>双线体检显示代理不通</td><td>先确认粘贴的节点本身有效未过期；再点左侧「运行日志」查看 <code>sing-box 内核 (core.log)</code> 中的具体原因。</td></tr>
-        <tr><td>开了程序开关但网页没立刻生效</td><td>规则对<strong>新建立的连接</strong>生效（约 1 秒同步完成），浏览器里已打开的页面刷新一下即可。</td></tr>
-        <tr><td>后来移动了文件夹位置</td><td>在新位置重新双击运行一次 <code>1-安装并启动.bat</code> 即可自动更新路径，原有节点与开关配置都会保留。</td></tr>
+        <tr><td>安全软件提示拦截驱动</td><td>WinDivert / Wintun 属透明分流与虚拟网卡正常组件，放行 <code>C:\Program Files\ProxyBridge\</code>、<code>C:\Program Files\PerAppProxy\</code> 与本目录即可。</td></tr>
+        <tr><td>双线体检显示代理不通</td><td>确认节点有效未过期；在左侧「运行日志」查看 <code>core.log</code> / <code>controller.log</code> / <code>tun-helper.log</code>。</td></tr>
+        <tr><td>游戏·零驱动下如何使用代理</td><td>已停全部虚拟网卡与驱动，仅保留本机显式端口 <code>127.0.0.1:18080</code>（HTTP + SOCKS5 混合）。</td></tr>
+        <tr><td>移动了文件夹位置</td><td>在新位置重新双击 <code>1-安装并启动.bat</code> 自动更新路径，原有节点与开关全部保留。</td></tr>
       </tbody>
     </table>
   </div>
 
-  <h2>四、完全卸载</h2>
+  <h2>五、完全卸载</h2>
   <div class="card">
-    双击目录里的 <code>2-完全卸载.bat</code>，点管理员确认「是」即可自动停止全部后台进程、移除开机自启、计划任务与桌面快捷方式，并静默卸载 ProxyBridge 服务和驱动。完成后直接删除本文件夹即可，不留残留。
+    双击目录里的 <code>2-完全卸载.bat</code>，点管理员确认「是」即可自动停止全部后台进程、清理提权助手与保护目录、移除计划任务/开机自启/快捷方式，并静默卸载 ProxyBridge 服务和驱动。完成后直接删除本文件夹即可。
   </div>
 
-  <div class="foot">PerAppProxy 便携分享版 · 基于开源项目 ProxyBridge 4.4.0 (MIT)、sing-box 1.14.3 (GPL-3.0) 与 Python 3.12 Embeddable</div>
+  <div class="foot">PerAppProxy v2.3.0 · 基于开源组件 ProxyBridge 4.4.0 (MIT)、sing-box 1.14.3 (GPL-3.0)、Wintun、sing-geosite/geoip 与 Python 3.12 Embeddable</div>
 </div>
 </body>
 </html>

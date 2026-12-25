@@ -1,14 +1,24 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Generate sing-box config for PerAppProxy (local HTTP+SOCKS5 mixed proxy, No-TUN).
+"""Generate sing-box config for PerAppProxy v2.3.0 (perapp / tun / game / pure).
 
 Node sources (automatically merged, deduplicated):
   1. config/nodes.txt  — one share link per line (vless://, trojan://, vmess://, ss://)
                          also accepts raw Base64-encoded subscription text.
   2. Optional v2rayN SQLite database (guiConfigs/guiNDB.db) if v2rayN_dir is set.
 
+v2.3 hardening (TUN leak prevention):
+  - TUN inbound owns both IPv4 and IPv6 addresses so auto_route takes over the
+    IPv6 default route too (blocks IPv6 / Windows SMHNR bypassing split DNS).
+  - Split DNS keeps ``strategy: ipv4_only`` and rejects AAAA queries, so clients
+    never receive IPv6 literals.
+  - Route hijacks DNS on protocol dns and destination port 53 (IPv4 & IPv6) and
+    rejects global IPv6 traffic after LAN/private direct exemptions, forcing
+    apps to fall back to the IPv4 path handled by sing-box.
+  - ``pure`` runs the same user-mode (non-TUN) config as ``perapp``.
+
 Usage:
-  python gen_config.py --root APP_ROOT [--out PATH] [--check]
+  python gen_config.py --root APP_ROOT [--mode perapp|tun|game|pure] [--tun-home PATH] [--out PATH] [--check]
   python gen_config.py --root APP_ROOT --list-nodes
 """
 import argparse
@@ -21,7 +31,46 @@ import subprocess
 import sys
 import urllib.parse
 
-APP_ROOT_DEFAULT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+if APP_DIR not in sys.path:
+    sys.path.insert(0, APP_DIR)
+
+import modes  # noqa: E402
+
+APP_ROOT_DEFAULT = os.path.dirname(APP_DIR)
+DEFAULT_TUN_HOME = os.path.join(os.environ.get("ProgramData") or r"C:\ProgramData", "PerAppProxy")
+
+DIRECT_DOMAIN_SUFFIX = [
+    "taobao.com", "tmall.com", "alicdn.com", "tbcdn.cn", "mmstat.com",
+    "alipay.com", "alibaba.com", "1688.com", "taobaocdn.com", "tb.cn",
+    "weixin.qq.com", "wx.qq.com", "wechat.com",
+]
+
+PROXY_DOMAIN_SUFFIX = [
+    "google.com", "googleapis.com", "gstatic.com", "github.com",
+    "githubusercontent.com", "githubassets.com", "anthropic.com",
+    "claude.ai", "openai.com", "chatgpt.com",
+]
+
+LAN_EXCLUDE_CIDRS = [
+    "127.0.0.0/8",
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "169.254.0.0/16",
+    "224.0.0.0/4",
+    "::1/128",
+    "fc00::/7",
+    "fe80::/10",
+]
+
+ANTICHEAT_PATH_REGEX = [r"(?i)\\(BattlEye|EasyAntiCheat|AntiCheatExpert)\\"]
+RULE_SET_FILES = (
+    ("geosite-google", "geosite-google.srs"),
+    ("geosite-gfw", "geosite-gfw.srs"),
+    ("geosite-cn", "geosite-cn.srs"),
+    ("geoip-cn", "geoip-cn.srs"),
+)
 
 
 def read_json(path, default=None):
@@ -256,9 +305,8 @@ def parse_ss_uri(uri):
     if "#" in body:
         body, frag = body.split("#", 1)
         remarks = urllib.parse.unquote(frag).strip()
-    query = ""
     if "?" in body:
-        body, query = body.split("?", 1)
+        body, _query = body.split("?", 1)
     if "@" in body:
         userinfo, hostport = body.rsplit("@", 1)
         if ":" not in userinfo:
@@ -506,7 +554,171 @@ def load_all_nodes(routing, root):
     return combined, txt_errs + v2_errs
 
 
-def build(routing, root):
+def _collect_rule_sets(rules_dir):
+    rule_sets = []
+    present = {}
+    for tag, filename in RULE_SET_FILES:
+        path = os.path.join(rules_dir, filename)
+        if os.path.isfile(path):
+            rule_sets.append({
+                "type": "local",
+                "tag": tag,
+                "format": "binary",
+                "path": path,
+            })
+            present[tag] = True
+        else:
+            present[tag] = False
+    return rule_sets, present
+
+
+def build_dns(mode="perapp", direct_procs=None, present_rule_sets=None):
+    if mode not in modes.VALID_MODES:
+        raise ValueError("Unsupported mode: " + str(mode))
+    if mode != "tun":
+        return {
+            "servers": [{"type": "local", "tag": "dns-local"}],
+            "final": "dns-local",
+            "strategy": "ipv4_only",
+        }
+
+    present = present_rule_sets or {}
+    procs = list(direct_procs or [])
+    rules = []
+    # Never answer AAAA (IPv6) queries: apps stay on IPv4 which TUN/proxy owns,
+    # so Windows SMHNR or dual-stack IPv6 cannot bypass split DNS.
+    rules.append({"query_type": ["AAAA"], "action": "reject"})
+    if procs:
+        rules.append({"process_name": procs, "server": "dns-cn"})
+    rules.append({"domain_suffix": list(DIRECT_DOMAIN_SUFFIX), "server": "dns-cn"})
+    proxy_rs = [t for t in ("geosite-google", "geosite-gfw") if present.get(t)]
+    if proxy_rs:
+        rules.append({"rule_set": proxy_rs, "server": "dns-proxy"})
+    rules.append({"domain_suffix": list(PROXY_DOMAIN_SUFFIX), "server": "dns-proxy"})
+    if present.get("geosite-cn"):
+        rules.append({"rule_set": ["geosite-cn"], "server": "dns-cn"})
+
+    return {
+        "servers": [
+            {"type": "udp", "tag": "dns-cn", "server": "223.5.5.5"},
+            {"type": "https", "tag": "dns-proxy", "server": "1.1.1.1", "detour": "proxy"},
+        ],
+        "rules": rules,
+        "final": "dns-proxy",
+        "strategy": "ipv4_only",
+    }
+
+
+def build_inbounds(mode="perapp", port=18080, strict_route=True):
+    if mode not in modes.VALID_MODES:
+        raise ValueError("Unsupported mode: " + str(mode))
+    mixed_in = {
+        "type": "mixed",
+        "tag": "mixed-in",
+        "listen": "127.0.0.1",
+        "listen_port": int(port),
+    }
+    if mode != "tun":
+        return [mixed_in]
+    tun_in = {
+        "type": "tun",
+        "tag": "tun-in",
+        "interface_name": "PerAppTun",
+        "address": ["198.18.0.1/30", "fdfe:dcba:9876::1/126"],
+        "mtu": 9000,
+        "auto_route": True,
+        "strict_route": bool(strict_route),
+        "stack": "gvisor",
+        "route_exclude_address": list(LAN_EXCLUDE_CIDRS),
+    }
+    return [tun_in, mixed_in]
+
+
+def _build_route_with_present(root, mode="perapp", rules_dir=None, direct_procs=None, strict_route=True):
+    if mode not in modes.VALID_MODES:
+        raise ValueError("Unsupported mode: " + str(mode))
+
+    if mode != "tun":
+        target_rules_dir = rules_dir or os.path.join(root, "config", "rules")
+        rule_sets, present = _collect_rule_sets(target_rules_dir)
+        rules = [
+            {"ip_is_private": True, "outbound": "direct"},
+            {"domain_suffix": ["local", "lan", "localhost"], "outbound": "direct"},
+            {"domain_suffix": list(DIRECT_DOMAIN_SUFFIX), "outbound": "direct"},
+        ]
+        proxy_rule_sets = [t for t in ("geosite-google", "geosite-gfw") if present.get(t)]
+        if proxy_rule_sets:
+            rules.append({"rule_set": proxy_rule_sets, "outbound": "proxy"})
+        rules.append({"domain_suffix": list(PROXY_DOMAIN_SUFFIX), "outbound": "proxy"})
+        cn_rule_sets = [t for t in ("geosite-cn", "geoip-cn") if present.get(t)]
+        if cn_rule_sets:
+            rules.append({"rule_set": cn_rule_sets, "outbound": "direct"})
+        route = {
+            "default_domain_resolver": {"server": "dns-local"},
+            "rules": rules,
+            "final": "proxy",
+        }
+        if rule_sets:
+            route["rule_set"] = rule_sets
+        return route, present
+
+    target_rules_dir = rules_dir or os.path.join(DEFAULT_TUN_HOME, "rules")
+    rule_sets, present = _collect_rule_sets(target_rules_dir)
+    procs = list(direct_procs or [])
+    rules = [
+        {"action": "sniff"},
+        {"protocol": "dns", "action": "hijack-dns"},
+        # Port-53 hijack catches DNS queries that cannot be sniffed as dns yet
+        # (IPv4 and IPv6 alike), preventing Windows SMHNR / hard-coded resolver leaks.
+        {"port": [53], "action": "hijack-dns"},
+        {"ip_is_private": True, "outbound": "direct"},
+        # Global IPv6 is rejected after LAN/private direct exemptions: TUN still
+        # owns the IPv6 route, but no unnamed IPv6 packet can bypass the proxy.
+        # Browser/app connectivity falls back to IPv4 handled by split routing.
+        {"ip_version": 6, "action": "reject"},
+    ]
+    if procs:
+        rules.append({"process_name": procs, "outbound": "direct"})
+    rules.extend([
+        {"process_path_regex": list(ANTICHEAT_PATH_REGEX), "outbound": "direct"},
+        {"domain_suffix": ["local", "lan", "localhost"], "outbound": "direct"},
+        {"domain_suffix": list(DIRECT_DOMAIN_SUFFIX), "outbound": "direct"},
+    ])
+    proxy_rule_sets = [t for t in ("geosite-google", "geosite-gfw") if present.get(t)]
+    if proxy_rule_sets:
+        rules.append({"rule_set": proxy_rule_sets, "outbound": "proxy"})
+    rules.append({"domain_suffix": list(PROXY_DOMAIN_SUFFIX), "outbound": "proxy"})
+    cn_rule_sets = [t for t in ("geosite-cn", "geoip-cn") if present.get(t)]
+    if cn_rule_sets:
+        rules.append({"rule_set": cn_rule_sets, "outbound": "direct"})
+
+    route = {
+        "auto_detect_interface": True,
+        "default_domain_resolver": {"server": "dns-cn"},
+        "rules": rules,
+        "final": "proxy",
+    }
+    if rule_sets:
+        route["rule_set"] = rule_sets
+    return route, present
+
+
+def build_route(root, mode="perapp", rules_dir=None, direct_procs=None, strict_route=True):
+    """Build smart-split route for perapp/game/pure or tun."""
+    route, _ = _build_route_with_present(
+        root,
+        mode=mode,
+        rules_dir=rules_dir,
+        direct_procs=direct_procs,
+        strict_route=strict_route,
+    )
+    return route
+
+
+def build(routing, root, mode="perapp", tun_home=None, modes_cfg=None):
+    if mode not in modes.VALID_MODES:
+        raise ValueError("Unsupported mode: " + str(mode))
+
     nodes, errs = load_all_nodes(routing, root)
     if not nodes:
         hint = "；".join(errs[:2]) if errs else "请在控制面板「管理节点」粘贴分享链接（支持 vless / trojan / vmess / ss）或填写 v2rayN 目录"
@@ -577,47 +789,70 @@ def build(routing, root):
 
     port = int(routing.get("local_port") or 18080)
     clash_port = int(routing.get("clash_port") or 9090)
+
+    if mode == "tun":
+        effective_modes = modes.normalize_modes(modes_cfg) if modes_cfg is not None else modes.load_modes(root)
+        th = tun_home or DEFAULT_TUN_HOME
+        strict_route = bool(effective_modes["tun"]["strict_route"])
+        direct_procs = modes.get_tun_direct_processes(effective_modes)
+        rules_dir = os.path.join(th, "rules")
+        log_output = os.path.join(th, "logs", "core-tun.log")
+        external_controller = "127.0.0.1:9090"
+    else:
+        strict_route = True
+        direct_procs = None
+        rules_dir = os.path.join(root, "config", "rules")
+        log_output = os.path.join(root, "logs", "core.log")
+        external_controller = "127.0.0.1:%d" % clash_port
+
+    route, present = _build_route_with_present(
+        root,
+        mode=mode,
+        rules_dir=rules_dir,
+        direct_procs=direct_procs,
+        strict_route=strict_route,
+    )
     cfg = {
         "experimental": {
             "clash_api": {
-                "external_controller": "127.0.0.1:%d" % clash_port,
+                "external_controller": external_controller,
                 "access_control_allow_origin": ["http://127.0.0.1", "http://localhost"],
             }
         },
         "log": {
             "level": "warn",
             "timestamp": True,
-            "output": os.path.join(root, "logs", "core.log"),
+            "output": log_output,
         },
-        "dns": {
-            "servers": [{"type": "local", "tag": "dns-local"}],
-            "final": "dns-local",
-            "strategy": "ipv4_only",
-        },
-        "inbounds": [{
-            "type": "mixed",
-            "tag": "mixed-in",
-            "listen": "127.0.0.1",
-            "listen_port": port,
-        }],
+        "dns": build_dns(mode=mode, direct_procs=direct_procs, present_rule_sets=present),
+        "inbounds": build_inbounds(mode=mode, port=port, strict_route=strict_route),
         "outbounds": proxy_outbounds + [
             {"type": "direct", "tag": "direct"},
         ],
-        "route": {
-            "default_domain_resolver": {"server": "dns-local"},
-            "rules": [
-                {"ip_is_private": True, "outbound": "direct"},
-                {"domain_suffix": ["local", "lan", "localhost"], "outbound": "direct"},
-            ],
-            "final": "proxy",
-        },
+        "route": route,
     }
     return cfg, routing, nodes, chosen, node_map
+
+
+def _resolve_singbox_exe(root, routing):
+    candidates = [
+        os.path.join(root, "app", "sing-box.exe"),
+        os.path.join(os.environ.get("ProgramFiles") or r"C:\Program Files", "PerAppProxy", "sing-box.exe"),
+    ]
+    vdir = (routing.get("v2rayN_dir") or "").strip()
+    if vdir:
+        candidates.append(os.path.join(vdir, "bin", "sing_box", "sing-box.exe"))
+    for c in candidates:
+        if os.path.exists(c):
+            return c
+    return candidates[0]
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default=APP_ROOT_DEFAULT)
+    ap.add_argument("--mode", choices=modes.VALID_MODES, default="perapp")
+    ap.add_argument("--tun-home", default="")
     ap.add_argument("--out", default="")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--list-nodes", action="store_true")
@@ -647,13 +882,15 @@ def main():
         }, ensure_ascii=True))
         return 0
 
-    cfg, routing, nodes, chosen, node_map = build(routing, root)
-    out = args.out or os.path.join(root, "config", "sing-box.json")
-    os.makedirs(os.path.dirname(out), exist_ok=True)
+    tun_home = args.tun_home or DEFAULT_TUN_HOME
+    cfg, routing, nodes, chosen, node_map = build(routing, root, mode=args.mode, tun_home=tun_home)
+    default_name = "sing-box.tun.json" if args.mode == "tun" else "sing-box.json"
+    out = args.out or os.path.join(root, "config", default_name)
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     with open(out, "w", encoding="utf-8", newline="\n") as f:
         json.dump(cfg, f, ensure_ascii=False, indent=2)
     if args.check:
-        exe = os.path.join(root, "app", "sing-box.exe")
+        exe = _resolve_singbox_exe(root, routing)
         if not os.path.exists(exe):
             raise RuntimeError("找不到 sing-box.exe: " + exe)
         p = subprocess.run([exe, "check", "-c", out], capture_output=True, text=True, encoding="utf-8", errors="replace")

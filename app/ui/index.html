@@ -168,7 +168,6 @@
     box-shadow: 0 0 0 3px var(--green-soft);
   }
   .dot.off { background: var(--muted); box-shadow: none; }
-  .dot.warn { background: var(--amber); box-shadow: 0 0 0 3px var(--amber-soft); }
   .dot.err { background: var(--red); box-shadow: 0 0 0 3px var(--red-soft); }
   .mini-speed { margin-top: 6px; display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); }
   .foot-actions { display: grid; grid-template-columns: 1fr auto; gap: 6px; }
@@ -198,12 +197,12 @@
   .btn-primary { background: var(--sky); border-color: transparent; color: #082f49; }
   [data-theme="light"] .btn-primary { color: #ffffff; }
   .btn-primary:hover:not(:disabled) { filter: brightness(1.07); background: var(--sky); border-color: transparent; }
-  .btn-green { background: var(--green); border-color: transparent; color: #052e16; }
-  [data-theme="light"] .btn-green { color: #ffffff; }
-  .btn-green:hover:not(:disabled) { filter: brightness(1.06); background: var(--green); border-color: transparent; }
   .btn-danger { color: var(--red); border-color: rgba(239, 68, 68, 0.35); background: var(--red-soft); }
   .btn-danger:hover:not(:disabled) { background: rgba(239, 68, 68, 0.24); border-color: var(--red); }
   .btn-icon { padding: 7px 9px; }
+  .btn-green { background: var(--green); border-color: transparent; color: #052e16; }
+  [data-theme="light"] .btn-green { color: #ffffff; }
+  .btn-green:hover:not(:disabled) { filter: brightness(1.06); background: var(--green); border-color: transparent; }
   .btn:focus-visible, .nav-item:focus-visible, .node-card:focus-visible, input:focus-visible, textarea:focus-visible, .switch-input:focus-visible + .switch-track {
     outline: 2px solid var(--sky);
     outline-offset: 2px;
@@ -302,6 +301,22 @@
   .empty-setup h3 { margin: 0; font-size: 16px; }
   .empty-setup p { margin: 0; color: var(--text-2); max-width: 520px; font-size: 12.5px; }
 
+  .field-label { font-size: 12px; font-weight: 600; color: var(--text-2); margin-bottom: 4px; display: block; }
+  .field-hint { font-size: 11px; color: var(--muted); margin-top: 3px; }
+  .textarea {
+    width: 100%;
+    min-height: 175px;
+    resize: vertical;
+    background: var(--bg);
+    border: 1px solid var(--border-strong);
+    color: var(--text);
+    border-radius: var(--radius-sm);
+    padding: 10px 12px;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    line-height: 1.55;
+  }
+
   /* Diagnostic Banner */
   .diag-panel {
     display: none;
@@ -354,8 +369,14 @@
   .tag-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   .active-check { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 700; color: var(--green); }
 
-  /* Per-App Proxy View */
-  .filter-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  /* Per-App Proxy View (Clean Icon + Name + Switch) */
+  .filter-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
   .cat-tabs { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   .cat-tab {
     border: 1px solid var(--border);
@@ -390,7 +411,11 @@
   .guard-left { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--text-2); }
   .guard-right { display: flex; align-items: center; gap: 10px; font-size: 12px; }
 
-  .app-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(335px, 1fr)); gap: 10px; }
+  .app-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(335px, 1fr));
+    gap: 10px;
+  }
   .app-card {
     display: flex;
     align-items: center;
@@ -419,12 +444,40 @@
     overflow: hidden;
   }
   .app-icon-box img { width: 26px; height: 26px; object-fit: contain; display: block; }
-  .app-icon-fallback { font-size: 14px; font-weight: 700; color: var(--sky); }
+  .app-icon-fallback {
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--sky);
+  }
   .app-info { flex: 1; min-width: 0; }
-  .app-name { font-size: 13.5px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .app-desc { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
-  .app-ctrl { display: flex; align-items: center; gap: 9px; flex-shrink: 0; }
-  .app-mode { font-size: 11px; font-weight: 600; min-width: 34px; text-align: right; }
+  .app-name {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .app-desc {
+    font-size: 11.5px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    margin-top: 1px;
+  }
+  .app-ctrl {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    flex-shrink: 0;
+  }
+  .app-mode {
+    font-size: 11px;
+    font-weight: 600;
+    min-width: 34px;
+    text-align: right;
+  }
   .app-mode.on { color: var(--green); }
   .app-mode.off { color: var(--muted); }
 
@@ -443,10 +496,28 @@
   }
   .del-btn:hover { background: var(--red-soft); color: var(--red); }
 
-  /* Toggle Switch */
-  .switch { position: relative; display: inline-block; width: 42px; height: 24px; cursor: pointer; flex-shrink: 0; }
-  .switch-input { position: absolute; opacity: 0; width: 0; height: 0; }
-  .switch-track { position: absolute; inset: 0; border-radius: 999px; background: var(--switch-off); transition: background 180ms ease; }
+  /* iOS / macOS Toggle Switch */
+  .switch {
+    position: relative;
+    display: inline-block;
+    width: 42px;
+    height: 24px;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .switch-input {
+    position: absolute;
+    opacity: 0;
+    width: 0;
+    height: 0;
+  }
+  .switch-track {
+    position: absolute;
+    inset: 0;
+    border-radius: 999px;
+    background: var(--switch-off);
+    transition: background 180ms ease;
+  }
   .switch-track::after {
     content: "";
     position: absolute;
@@ -462,7 +533,7 @@
   .switch-input:checked + .switch-track { background: var(--green); }
   .switch-input:checked + .switch-track::after { transform: translateX(18px); }
 
-  /* Modals */
+  /* Modal for discovering installed apps */
   .modal-mask {
     position: fixed;
     inset: 0;
@@ -477,8 +548,8 @@
   .modal-mask.show { display: flex; }
   .modal {
     width: 100%;
-    max-width: 600px;
-    max-height: 85vh;
+    max-width: 560px;
+    max-height: 82vh;
     background: var(--sidebar);
     border: 1px solid var(--border-strong);
     border-radius: 14px;
@@ -495,20 +566,11 @@
     border-bottom: 1px solid var(--border);
   }
   .modal-body {
-    padding: 14px 18px 16px;
+    padding: 12px 18px 16px;
     overflow-y: auto;
     display: flex;
     flex-direction: column;
-    gap: 10px;
-  }
-  .modal-foot {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    padding: 12px 18px;
-    border-top: 1px solid var(--border);
-    background: var(--bg);
+    gap: 8px;
   }
   .disc-row {
     display: flex;
@@ -521,25 +583,23 @@
   }
   .disc-row:hover { border-color: var(--border-strong); }
 
-  .field-label { font-size: 12px; font-weight: 600; color: var(--text-2); margin-bottom: 4px; display: block; }
-  .field-hint { font-size: 11px; color: var(--muted); margin-top: 3px; }
-  .textarea {
-    width: 100%;
-    min-height: 175px;
-    resize: vertical;
-    background: var(--bg);
-    border: 1px solid var(--border-strong);
-    color: var(--text);
-    border-radius: var(--radius-sm);
-    padding: 10px 12px;
-    font-family: var(--font-mono);
-    font-size: 11.5px;
-    line-height: 1.55;
+  /* Card Container for tables & logs */
+  .panel-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    overflow: hidden;
   }
-
-  /* Tables & Logs */
-  .panel-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; }
-  .panel-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+  .panel-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border);
+    flex-wrap: wrap;
+  }
   .input {
     background: var(--bg);
     border: 1px solid var(--border-strong);
@@ -557,6 +617,7 @@
   tr:hover td { background: var(--surface-hover); }
   .truncate-cell { max-width: 340px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
+  /* Log viewer */
   .log-box {
     background: #080d19;
     color: #cbd5e1;
@@ -573,11 +634,115 @@
   .log-line.warn { color: #fbbf24; }
   .log-line.ok { color: #4ade80; }
 
-  .seg-ctrl { display: inline-flex; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 2px; }
-  .seg-btn { border: none; background: transparent; color: var(--muted); padding: 5px 11px; border-radius: 6px; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+  .seg-ctrl {
+    display: inline-flex;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 2px;
+  }
+  .seg-btn {
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    padding: 5px 11px;
+    border-radius: 6px;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
   .seg-btn.active { background: var(--surface); color: var(--text); }
 
-  .toast-wrap { position: fixed; right: 20px; bottom: 18px; display: flex; flex-direction: column; gap: 8px; z-index: 1100; pointer-events: none; }
+  /* Mode switcher (v2.2) */
+  .mode-seg {
+    display: inline-flex;
+    align-items: center;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    padding: 2px;
+    gap: 2px;
+  }
+  .mode-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    border: none;
+    background: transparent;
+    color: var(--text-2);
+    padding: 4px 10px;
+    border-radius: 6px;
+    font: inherit;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 140ms ease, color 140ms ease;
+  }
+  .mode-btn:hover:not(:disabled) { background: var(--surface-hover); color: var(--text); }
+  .mode-btn.active { background: var(--sky-soft); color: var(--sky); }
+  .mode-btn.active[data-mode="tun"] { background: var(--purple-soft); color: var(--purple); }
+  .mode-btn.active[data-mode="game"] { background: var(--green-soft); color: var(--green); }
+  .mode-btn.active[data-mode="pure"] { background: var(--amber-soft); color: var(--amber); }
+  .mode-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+  .guard-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .spinner {
+    width: 11px;
+    height: 11px;
+    border: 2px solid currentColor;
+    border-right-color: transparent;
+    border-radius: 50%;
+    display: inline-block;
+    animation: spin 700ms linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .mode-banner {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 14px;
+    margin-bottom: 12px;
+    border-radius: var(--radius-sm);
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .mode-banner.show { display: flex; }
+  .mode-banner.err { background: var(--red-soft); border: 1px solid rgba(239, 68, 68, 0.4); color: var(--red); }
+  .mode-banner.warn { background: var(--amber-soft); border: 1px solid rgba(245, 158, 11, 0.4); color: var(--amber); }
+  .mode-hint {
+    display: none;
+    padding: 9px 13px;
+    border-radius: var(--radius-sm);
+    font-size: 12px;
+    background: var(--sky-soft);
+    border: 1px solid rgba(56, 189, 248, 0.35);
+    color: var(--text-2);
+  }
+  .mode-hint.show { display: block; }
+  .mode-hint.game { background: var(--green-soft); border-color: rgba(34, 197, 94, 0.35); }
+  .mode-hint.tun { background: var(--purple-soft); border-color: rgba(167, 139, 250, 0.35); }
+  .mode-hint.pure { background: var(--amber-soft); border-color: rgba(245, 158, 11, 0.4); color: var(--amber); }
+
+  /* Toast */
+  .toast-wrap {
+    position: fixed;
+    right: 20px;
+    bottom: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    z-index: 1100;
+    pointer-events: none;
+  }
   .toast {
     background: var(--surface-elev);
     color: var(--text);
@@ -598,6 +763,9 @@
     .app { grid-template-columns: 184px 1fr; }
     .kpi-grid, .diag-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
+  @media (prefers-reduced-motion: reduce) {
+    * { transition: none !important; animation: none !important; }
+  }
 </style>
 </head>
 <body>
@@ -612,7 +780,7 @@
       </div>
       <div>
         <div class="brand-name">PerAppProxy</div>
-        <div class="brand-sub">No-TUN · 分应用代理</div>
+        <div class="brand-sub" id="brand-sub">v2.3 · 四模式互斥</div>
       </div>
     </div>
 
@@ -654,7 +822,7 @@
       </div>
 
       <div class="foot-actions">
-        <button class="btn" id="btn-power" onclick="toggleCore()" title="启停本地代理内核">
+        <button class="btn" id="btn-power" onclick="toggleCore()" title="启停本地 V2 内核">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
           <span id="btn-power-text">停用内核</span>
         </button>
@@ -667,9 +835,23 @@
 
   <main class="main">
     <header class="topbar">
-      <div class="top-left">
+      <div class="top-left" style="flex-wrap:wrap">
         <h1 class="page-title" id="page-title">节点与概览</h1>
-        <span class="pill pill-ok" id="top-pill">检测中…</span>
+        <span class="pill pill-ok" id="top-pill">运行中 · No-TUN</span>
+        <div class="mode-seg" id="mode-seg" role="group" aria-label="代理模式切换">
+          <button class="mode-btn active" data-mode="perapp" onclick="requestModeSwitch('perapp')">分应用</button>
+          <button class="mode-btn" data-mode="tun" onclick="requestModeSwitch('tun')">全域 TUN</button>
+          <button class="mode-btn" data-mode="game" onclick="requestModeSwitch('game')">游戏·保AI</button>
+          <button class="mode-btn" data-mode="pure" onclick="requestModeSwitch('pure')">游戏·零驱动</button>
+        </div>
+        <span class="pill pill-ok" id="mode-badge">分应用 · 0 虚拟网卡</span>
+        <div class="guard-inline">
+          <span>游戏自动守护</span>
+          <label class="switch" style="width:36px;height:20px" title="检测到游戏进程时自动切到游戏模式">
+            <input type="checkbox" class="switch-input" id="sw-guard" onchange="toggleGuard(this.checked)">
+            <span class="switch-track"></span>
+          </label>
+        </div>
       </div>
       <div class="top-actions" id="top-actions-default">
         <button class="btn btn-green" onclick="openNodesConfigModal()">
@@ -696,6 +878,14 @@
     </header>
 
     <div class="content">
+      <div class="mode-banner err" id="rollback-banner">
+        <span id="rollback-banner-text"></span>
+        <button class="btn btn-icon" style="padding:3px 8px" onclick="document.getElementById('rollback-banner').classList.remove('show')" aria-label="关闭">×</button>
+      </div>
+      <div class="mode-banner warn" id="restore-banner">
+        <span>游戏已退出，可切回全域 TUN</span>
+        <button class="btn btn-primary" style="padding:4px 10px" onclick="requestModeSwitch('tun')">切回全域 TUN</button>
+      </div>
       <!-- VIEW 1: NODES & OVERVIEW -->
       <section class="view active" id="view-nodes">
         <div class="kpi-grid">
@@ -716,7 +906,7 @@
           </div>
           <div class="kpi" style="cursor:pointer" onclick="switchView('apps', document.querySelector('[data-view=apps]'))">
             <div class="kpi-head"><span>分应用代理</span><span class="pill pill-ok" id="kpi-health-badge">合规</span></div>
-            <div class="kpi-val" id="kpi-pb">ProxyBridge 检测中</div>
+            <div class="kpi-val" id="kpi-pb">ProxyBridge 在线</div>
             <div class="kpi-sub" id="kpi-sysproxy">系统代理关闭 · 无 TUN</div>
           </div>
         </div>
@@ -740,15 +930,15 @@
         <div class="node-grid" id="node-grid"></div>
       </section>
 
-      <!-- VIEW 2: PER-APP PROXY SWITCHES -->
+      <!-- VIEW 2: CLEAN PER-APP PROXY SWITCHES -->
       <section class="view" id="view-apps">
         <div class="filter-bar">
           <div class="cat-tabs" id="cat-tabs">
             <button class="cat-tab active" data-cat="all" onclick="setAppCat('all', this)">全部</button>
             <button class="cat-tab" data-cat="enabled" onclick="setAppCat('enabled', this)">已开启</button>
-            <button class="cat-tab" data-cat="core" onclick="setAppCat('core', this)">浏览器与通讯</button>
-            <button class="cat-tab" data-cat="game" onclick="setAppCat('game', this)">游戏平台</button>
-            <button class="cat-tab" data-cat="ai" onclick="setAppCat('ai', this)">AI 与效率</button>
+            <button class="cat-tab" data-cat="core" onclick="setAppCat('core', this)">常用与浏览器</button>
+            <button class="cat-tab" data-cat="game" onclick="setAppCat('game', this)">游戏与下载</button>
+            <button class="cat-tab" data-cat="ai" onclick="setAppCat('ai', this)">AI 与工具</button>
             <button class="cat-tab" data-cat="dev" onclick="setAppCat('dev', this)">开发终端</button>
           </div>
           <div style="display:flex;align-items:center;gap:8px">
@@ -760,10 +950,12 @@
           </div>
         </div>
 
+        <div class="mode-hint" id="mode-hint"></div>
+
         <div class="guard-strip">
           <div class="guard-left">
             <span class="pill pill-ok">局域网直连 · 始终保护</span>
-            <span style="color:var(--muted)">开 = 走代理 · 关 = 直连（未列出程序全部直连，不改系统代理）</span>
+            <span style="color:var(--muted)">开 = 走代理 · 关 = 直连（未列出程序全部直连）</span>
           </div>
           <div class="guard-right">
             <span style="font-weight:600">GitHub 全局走代理</span>
@@ -810,6 +1002,7 @@
               <div class="seg-ctrl">
                 <button class="seg-btn active" id="log-btn-core" onclick="setLogSource('core')">sing-box 内核 (core.log)</button>
                 <button class="seg-btn" id="log-btn-ctrl" onclick="setLogSource('controller')">守护控制器 (controller.log)</button>
+                <button class="seg-btn" id="log-btn-tun" onclick="setLogSource('tun')">TUN 助手 (tun-helper.log)</button>
               </div>
               <input class="input" id="log-filter" placeholder="筛选关键字（如 ERROR / timeout）…" oninput="renderLogs()">
             </div>
@@ -855,7 +1048,7 @@
   </div>
 </div>
 
-<!-- Add Installed App Modal -->
+<!-- Add Installed App Modal (Zero folder browsing) -->
 <div class="modal-mask" id="add-modal" onclick="if(event.target===this) closeAddAppModal()">
   <div class="modal" role="dialog" aria-modal="true" aria-label="添加本机程序">
     <div class="modal-head">
@@ -866,7 +1059,7 @@
       <button class="btn btn-icon" onclick="closeAddAppModal()" aria-label="关闭">×</button>
     </div>
     <div style="padding:10px 18px 0">
-      <input class="input" id="disc-search" placeholder="搜索本机程序名（如浏览器 / 游戏 / 聊天软件…）" oninput="renderDiscovered()" style="width:100%">
+      <input class="input" id="disc-search" placeholder="搜索本机程序名（如 QQ / 微信 / 游戏…）" oninput="renderDiscovered()" style="width:100%">
     </div>
     <div class="modal-body" id="disc-list">
       <div style="color:var(--muted);text-align:center;padding:24px">正在扫描本机程序…</div>
@@ -888,6 +1081,10 @@ let cachedDiscovered = [];
 let cachedConns = [];
 let cachedLogs = [];
 let currentEnabled = true;
+let currentMode = 'perapp';
+let lastModeState = null;
+let modePollTimer = null;
+let pendingTargetMode = '';
 
 function applySavedTheme() {
   const saved = localStorage.getItem('perapp-theme') || 'dark';
@@ -911,7 +1108,9 @@ async function api(path, opts = {}) {
     },
     body: opts.body ? JSON.stringify(opts.body) : undefined
   });
-  return await res.json();
+  const data = await res.json().catch(() => ({}));
+  if (opts.withStatus) return { status: res.status, data };
+  return data;
 }
 
 function toast(msg, type = 'info') {
@@ -920,7 +1119,7 @@ function toast(msg, type = 'info') {
   el.className = 'toast ' + (type === 'ok' ? 'ok' : type === 'err' ? 'err' : '');
   el.textContent = msg;
   wrap.appendChild(el);
-  setTimeout(() => { el.style.opacity = '0'; setTimeout(() => el.remove(), 220); }, 3200);
+  setTimeout(() => { el.style.opacity = '0'; setTimeout(() => el.remove(), 220); }, 3000);
 }
 
 function fmtBytes(b) {
@@ -968,20 +1167,23 @@ async function loadOverview() {
     const uncfg = d.state === 'unconfigured';
     const dot = document.getElementById('side-dot');
     dot.className = 'dot' + (running ? '' : uncfg ? ' warn' : d.enabled ? ' err' : ' off');
-    document.getElementById('side-state').textContent = running ? '运行中' : (uncfg ? '待添加节点' : (d.enabled ? '重连/未就绪' : '已停用'));
+    document.getElementById('side-state').textContent = running ? '运行中' : (uncfg ? '待添加节点' : (d.enabled ? '异常/重连' : '已停用'));
     document.getElementById('side-port').textContent = ':' + d.port;
     document.getElementById('side-up').textContent = '↑ ' + fmtBytes(d.upload_speed) + '/s';
     document.getElementById('side-down').textContent = '↓ ' + fmtBytes(d.download_speed) + '/s';
 
+    if (d.mode && !modePollTimer) renderModeUI(d.mode);
+
     const topPill = document.getElementById('top-pill');
+    const modeTag = currentMode === 'tun' ? '全域 TUN' : (currentMode === 'game' ? '游戏·保AI' : (currentMode === 'pure' ? '零驱动' : 'No-TUN'));
     topPill.className = 'pill ' + (running ? 'pill-ok' : uncfg ? 'pill-warn' : d.enabled ? 'pill-err' : 'pill-muted');
-    topPill.textContent = running ? '运行中 · No-TUN' : (uncfg ? '请先添加代理节点' : (d.enabled ? '内核未就绪' : '已关闭'));
+    topPill.textContent = running ? `运行中 · ${modeTag}` : (uncfg ? '请先添加代理节点' : (d.enabled ? '内核未就绪' : '已关闭'));
 
     document.getElementById('btn-power-text').textContent = d.enabled ? '停用内核' : '启用内核';
 
     const an = d.active_node;
     const kpiNodeEl = document.getElementById('kpi-node');
-    kpiNodeEl.textContent = an ? an.remarks : (uncfg ? '尚未添加节点' : (d.enabled ? '待启动' : '已关闭'));
+    kpiNodeEl.textContent = an ? an.remarks : (uncfg ? '尚未添加节点' : (d.enabled ? '未选中节点' : '已关闭'));
     kpiNodeEl.title = an ? an.remarks : '';
     document.getElementById('kpi-tag').textContent = an ? an.tag : '-';
     document.getElementById('kpi-node-sub').textContent = an ? an.subtitle : (uncfg ? '点击右上角「管理节点」粘贴链接' : '127.0.0.1:' + d.port);
@@ -992,15 +1194,23 @@ async function loadOverview() {
 
     document.getElementById('kpi-conns').textContent = String(d.connections);
     document.getElementById('badge-conns').textContent = String(d.connections);
-    document.getElementById('kpi-listen').textContent = `127.0.0.1:${d.port} / ${d.clash_api.split(':')[1] || 9090}`;
+    document.getElementById('kpi-listen').textContent = `127.0.0.1:${d.port} / 9090`;
 
     const pbOk = d.proxy_bridge_running;
     const sysOff = !d.system_proxy_enabled;
     const hb = document.getElementById('kpi-health-badge');
-    hb.className = 'pill ' + (pbOk && sysOff ? 'pill-ok' : 'pill-warn');
-    hb.textContent = (pbOk && sysOff) ? '合规' : '注意';
-    document.getElementById('kpi-pb').textContent = pbOk ? 'ProxyBridge 在线' : 'ProxyBridge 未运行';
-    document.getElementById('kpi-sysproxy').textContent = sysOff ? '系统代理关闭 · 无 TUN' : '提示：检测到 Windows 系统代理已开启';
+    const isTun = currentMode === 'tun';
+    const isPure = currentMode === 'pure';
+    const noPbExpected = isTun || isPure;
+    const healthy = (noPbExpected ? !pbOk : pbOk) && sysOff;
+    hb.className = 'pill ' + (healthy ? 'pill-ok' : 'pill-warn');
+    hb.textContent = healthy ? '合规' : '注意';
+    document.getElementById('kpi-pb').textContent = isTun
+      ? (pbOk ? '警告：PB 未停止' : 'PerAppTun 接管')
+      : (isPure ? (pbOk ? '警告：ProxyBridge 未停止' : '零驱动 · 显式代理在线') : (pbOk ? 'ProxyBridge 在线' : 'ProxyBridge 未运行'));
+    document.getElementById('kpi-sysproxy').textContent = sysOff
+      ? (isTun ? '系统代理关闭 · TUN 接管' : (isPure ? '系统代理关闭 · 零驱动零 WFP' : '系统代理关闭 · 无 TUN'))
+      : '警告：Windows 系统代理已开启';
   } catch (e) {}
 }
 
@@ -1029,7 +1239,7 @@ function renderNodes() {
     const cls = 'node-card' + (n.active ? ' active' : '') + (!n.loaded ? ' unloaded' : '');
     const protoPill = isAuto
       ? '<span class="pill pill-purple">URLTest 自动择优</span>'
-      : `<span class="pill pill-muted mono">${esc(n.protocol || 'NODE')} · ${esc((n.security || 'TCP').toUpperCase())}</span>`;
+      : `<span class="pill pill-muted mono">${esc((n.protocol || 'NODE').toUpperCase())} · ${esc((n.security || 'TCP').toUpperCase())}</span>`;
     const tagPill = n.tag ? `<span class="pill pill-muted mono">${esc(n.tag)}</span>` : '<span class="pill pill-warn">待重载同步</span>';
     const statusHtml = n.active
       ? '<span class="active-check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" width="14" height="14"><polyline points="20 6 9 17 4 12"/></svg>当前使用</span>'
@@ -1120,7 +1330,7 @@ async function testAllNodes() {
       cachedNodes = cachedNodes.map(n => n.tag && (n.tag in r.delays) ? { ...n, delay: r.delays[n.tag] } : n);
       renderNodes();
       toast('全部节点延迟测速完成', 'ok');
-    } else toast('测速失败，请先确认内核已启动', 'err');
+    } else toast('测速失败', 'err');
   } catch (e) { toast('测速出错: ' + e.message, 'err'); }
   finally {
     btn.disabled = false;
@@ -1211,6 +1421,7 @@ function renderApps() {
     if (kw && !(a.name + ' ' + a.desc + ' ' + a.processes).toLowerCase().includes(kw)) return false;
     return true;
   });
+  // Sort enabled first when viewing 'all'
   const sorted = [...list].sort((x, y) => (y.enabled ? 1 : 0) - (x.enabled ? 1 : 0));
   const grid = document.getElementById('app-grid');
   if (!sorted.length) {
@@ -1249,15 +1460,22 @@ async function toggleApp(id, enabled) {
   }
   try {
     const r = await api('/api/apps/toggle', { method: 'POST', body: { id, enabled } });
-    if (r.ok) toast(r.message + '（已自动同步到 ProxyBridge）', 'ok');
-    else { toast(r.error || '切换失败', 'err'); loadApps(); }
-  } catch (e) { toast('切换失败: ' + e.message, 'err'); loadApps(); }
+    if (r.ok) {
+      toast(r.deferred ? r.message : (r.message + '（已自动同步到 ProxyBridge）'), 'ok');
+    } else {
+      toast(r.error || '切换失败', 'err');
+      loadApps();
+    }
+  } catch (e) {
+    toast('切换失败: ' + e.message, 'err');
+    loadApps();
+  }
 }
 
 async function toggleGithub(enabled) {
   try {
     const r = await api('/api/apps/toggle', { method: 'POST', body: { github_global: enabled } });
-    if (r.ok) toast(r.message + '（已自动同步）', 'ok');
+    if (r.ok) toast(r.deferred ? r.message : (r.message + '（已自动同步）'), 'ok');
     else toast(r.error || '设置失败', 'err');
   } catch (e) { toast('设置失败', 'err'); }
 }
@@ -1265,8 +1483,10 @@ async function toggleGithub(enabled) {
 async function removeApp(id) {
   try {
     const r = await api('/api/apps/remove', { method: 'POST', body: { id } });
-    if (r.ok) { toast('已从列表移除', 'ok'); loadApps(); }
-    else toast(r.error || '移除失败', 'err');
+    if (r.ok) {
+      toast(r.deferred ? r.message : '已从列表移除', 'ok');
+      loadApps();
+    } else toast(r.error || '移除失败', 'err');
   } catch (e) { toast('移除失败', 'err'); }
 }
 
@@ -1317,7 +1537,7 @@ async function addDiscoveredApp(idx) {
       body: { name: it.name, exe: it.exe, process: it.process, enabled: true }
     });
     if (r.ok) {
-      toast(`已添加 ${it.name} 并开启走代理`, 'ok');
+      toast(r.deferred ? r.message : `已添加 ${it.name} 并开启走代理`, 'ok');
       cachedDiscovered = cachedDiscovered.filter(x => x.id !== it.id);
       renderDiscovered();
       loadApps();
@@ -1356,7 +1576,11 @@ async function closeConnection(id) {
   if (!id && !confirm('确定断开当前全部通过代理的活跃连接吗？')) return;
   try {
     const r = await api('/api/connections/close', { method: 'POST', body: { id } });
-    if (r.ok) { toast(id ? '已断开该连接' : '已断开全部代理连接', 'ok'); loadConnections(); loadOverview(); }
+    if (r.ok) {
+      toast(id ? '已断开该连接' : '已断开全部代理连接', 'ok');
+      loadConnections();
+      loadOverview();
+    }
   } catch (e) { toast('断开失败', 'err'); }
 }
 
@@ -1364,6 +1588,7 @@ function setLogSource(src) {
   logSource = src;
   document.getElementById('log-btn-core').classList.toggle('active', src === 'core');
   document.getElementById('log-btn-ctrl').classList.toggle('active', src === 'controller');
+  document.getElementById('log-btn-tun').classList.toggle('active', src === 'tun');
   loadLogs();
 }
 
@@ -1400,7 +1625,7 @@ async function openProxyBridge() {
 }
 
 async function reloadCore() {
-  if (!confirm('重载 sing-box 会重新读取节点列表，并将短暂中断当前代理连接约 1 秒。继续吗？')) return;
+  if (!confirm('重载 sing-box 会从 v2rayN 同步最新节点，并将短暂中断当前代理连接约 1 秒。继续吗？')) return;
   const r = await api('/api/core/reload', { method: 'POST' });
   if (r.ok) {
     toast(r.message, 'ok');
@@ -1410,17 +1635,168 @@ async function reloadCore() {
 
 async function toggleCore() {
   const next = !currentEnabled;
-  if (!next && !confirm('停用本地代理内核后，已开启走代理的程序将无法访问外网。确定停用吗？')) return;
+  if (!next && !confirm('停用本地 V2 内核后，已开启走代理的程序将无法访问外网。确定停用吗？')) return;
   const r = await api('/api/core/toggle', { method: 'POST', body: { enabled: next } });
   if (r.ok) {
-    toast(next ? '正在启用本地代理内核…' : '已停用本地代理内核', 'ok');
+    toast(next ? '正在启用本地 V2 代理…' : '已停用本地 V2 代理', 'ok');
     setTimeout(() => { loadOverview(); loadNodes(); }, 1600);
   } else toast(r.error || '操作失败', 'err');
 }
 
+/* ---------- 4-Mode Switcher (v2.3) ---------- */
+const MODE_LABELS = { perapp: '分应用', tun: '全域 TUN', game: '游戏·保AI', pure: '游戏·零驱动' };
+
+function renderModeUI(m) {
+  if (!m) return;
+  lastModeState = m;
+  currentMode = m.mode || 'perapp';
+  const busy = m.phase && m.phase !== 'idle';
+
+  document.querySelectorAll('#mode-seg .mode-btn').forEach(btn => {
+    const bm = btn.dataset.mode;
+    const isAct = bm === currentMode;
+    btn.classList.toggle('active', isAct);
+    const needHelper = (bm === 'tun' || bm === 'pure');
+    btn.disabled = busy || (needHelper && m.helper_installed === false);
+    if (needHelper && m.helper_installed === false) {
+      btn.title = '未安装提权助手，请先运行管理员安装脚本 setup-elevated.ps1';
+    } else {
+      btn.title = '';
+    }
+    if (busy && bm === (pendingTargetMode || m.target)) {
+      btn.innerHTML = `<span class="spinner"></span>${esc(MODE_LABELS[bm] || bm)}`;
+    } else {
+      btn.textContent = MODE_LABELS[bm] || bm;
+    }
+  });
+
+  const badge = document.getElementById('mode-badge');
+  if (busy) {
+    badge.className = 'pill pill-warn';
+    badge.textContent = m.step || '正在切换模式…';
+  } else if (currentMode === 'game' && m.tun_adapter) {
+    badge.className = 'pill pill-err';
+    badge.textContent = '⚠ 检测到虚拟网卡残留';
+  } else if (currentMode === 'pure') {
+    if (m.tun_adapter || m.pb_running) {
+      badge.className = 'pill pill-err';
+      badge.textContent = '⚠ 检测到驱动/ProxyBridge 残留';
+    } else {
+      badge.className = 'pill pill-ok';
+      badge.textContent = '游戏·零驱动 · 零驱动零 WFP · 本地代理 127.0.0.1:18080';
+    }
+  } else if (currentMode === 'tun') {
+    badge.className = 'pill pill-purple';
+    badge.textContent = m.tun_adapter ? '全域 TUN · PerAppTun 在线' : '全域 TUN · 等待网卡';
+  } else if (currentMode === 'game') {
+    badge.className = 'pill pill-ok';
+    badge.textContent = '游戏·保AI · 0 虚拟网卡 · AI 在线';
+  } else {
+    badge.className = 'pill pill-ok';
+    badge.textContent = '分应用 · 0 虚拟网卡';
+  }
+
+  const swGuard = document.getElementById('sw-guard');
+  if (swGuard && m.game_guard) swGuard.checked = !!m.game_guard.enabled;
+
+  const hint = document.getElementById('mode-hint');
+  if (hint) {
+    const hintMode = busy ? (pendingTargetMode || m.target || currentMode) : currentMode;
+    if (hintMode === 'pure') {
+      hint.className = 'mode-hint show pure';
+      hint.textContent = '已停全部虚拟网卡与代理驱动（最严反作弊适用），仅保留本地显式代理端口';
+    } else if (hintMode === 'tun') {
+      hint.className = 'mode-hint show tun';
+      hint.textContent = '当前为全域 TUN：所有流量按智能分流，分应用开关暂不生效，修改会在切回分应用后生效。';
+    } else if (hintMode === 'game') {
+      hint.className = 'mode-hint show game';
+      hint.textContent = '游戏·保AI：『游戏与下载』类已强制直连，其余开关照常生效，AI 工具保持自动在线。';
+    } else {
+      hint.className = 'mode-hint';
+      hint.textContent = '';
+    }
+  }
+
+  const rbBanner = document.getElementById('rollback-banner');
+  const rbText = document.getElementById('rollback-banner-text');
+  if (rbBanner && rbText) {
+    if (m.rolled_back && !busy) {
+      rbText.textContent = `切换失败：${m.last_error || '未知错误'}。已自动回滚到 分应用 (No-TUN)`;
+      rbBanner.classList.add('show');
+    } else if (!m.rolled_back) {
+      rbBanner.classList.remove('show');
+    }
+  }
+
+  const resBanner = document.getElementById('restore-banner');
+  if (resBanner) {
+    resBanner.classList.toggle('show', m.suggest_restore === 'tun' && currentMode === 'game' && !busy);
+  }
+}
+
+async function loadMode() {
+  try {
+    const d = await api('/api/mode');
+    if (d && d.ok) renderModeUI(d);
+    return d;
+  } catch (e) { return null; }
+}
+
+async function requestModeSwitch(target) {
+  if (modePollTimer) return;
+  if (target === currentMode && lastModeState && lastModeState.phase === 'idle') return;
+  pendingTargetMode = target;
+  renderModeUI({ ...(lastModeState || {}), phase: 'switching', target, step: '正在提交切换请求…' });
+
+  const { status, data } = await api('/api/mode', { method: 'POST', body: { mode: target }, withStatus: true });
+  if (status !== 202 || !data.ok) {
+    pendingTargetMode = '';
+    toast(data.error || `切换失败 (HTTP ${status})`, 'err');
+    await loadMode();
+    return;
+  }
+
+  const reqId = data.req_id;
+  const deadline = Date.now() + 45000;
+  modePollTimer = setInterval(async () => {
+    const m = await loadMode();
+    if (m && m.phase === 'idle' && (m.req_id === reqId || Date.now() > deadline)) {
+      clearInterval(modePollTimer);
+      modePollTimer = null;
+      pendingTargetMode = '';
+      renderModeUI(m);
+      if (m.rolled_back) {
+        toast(`切换失败已回滚到分应用：${m.last_error || ''}`, 'err');
+      } else if (m.mode === target) {
+        toast(`已切换至 ${MODE_LABELS[target] || target}`, 'ok');
+      } else {
+        toast(`切换未完成，当前为 ${MODE_LABELS[m.mode] || m.mode}`, 'err');
+      }
+      await Promise.all([loadOverview(), loadApps()]);
+    } else if (Date.now() > deadline) {
+      clearInterval(modePollTimer);
+      modePollTimer = null;
+      pendingTargetMode = '';
+      toast('模式切换状态轮询超时，请稍后刷新', 'err');
+      await loadMode();
+    }
+  }, 700);
+}
+
+async function toggleGuard(enabled) {
+  const { status, data } = await api('/api/mode/guard', { method: 'POST', body: { enabled: !!enabled }, withStatus: true });
+  if (status === 200 && data.ok) {
+    toast('游戏自动守护已' + (enabled ? '开启' : '关闭'), 'ok');
+    await loadMode();
+  } else {
+    toast(data.error || '更新守护设置失败', 'err');
+    await loadMode();
+  }
+}
+
 async function boot() {
   if (location.hash === '#apps') switchView('apps');
-  await Promise.all([loadOverview(), loadNodes(), loadApps()]);
+  await Promise.all([loadMode(), loadOverview(), loadNodes(), loadApps()]);
   setInterval(() => {
     loadOverview();
     if (currentView === 'conns') loadConnections();
