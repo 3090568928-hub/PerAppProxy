@@ -538,6 +538,10 @@ def make_handler(runtime, index_html_bytes):
                     self.send_error(404)
                 return
 
+            if path == "/api/health":
+                self._send_json(200, {"ok": True, "app": "PerAppProxyUI", "pid": os.getpid()})
+                return
+
             if not self._check_token():
                 self._send_json(401, {"ok": False, "error": "unauthorized"})
                 return
@@ -1032,7 +1036,36 @@ def find_free_port(preferred=18099):
     return 0
 
 
+UI_WINDOW_TITLE = "PerAppProxy · 分应用代理控制台"
+
+
+def _probe_running_ui():
+    """Verify via state/ui.json + loopback /api/health that our UI server is genuinely alive."""
+    info = read_json(UI_STATE_PATH, {})
+    port = int(info.get("port") or 0)
+    pid = int(info.get("pid") or 0)
+    if port <= 0 or pid <= 0:
+        return None
+    try:
+        req = urllib.request.Request("http://127.0.0.1:%d/api/health" % port, method="GET")
+        with DIRECT_OPENER.open(req, timeout=0.6) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        if data.get("ok") and data.get("app") == "PerAppProxyUI" and int(data.get("pid") or 0) == pid:
+            return info
+    except Exception:
+        pass
+    try:
+        if os.path.exists(UI_STATE_PATH):
+            os.remove(UI_STATE_PATH)
+    except Exception:
+        pass
+    return None
+
+
 def bring_existing_window_to_front():
+    """Only focus an existing console window when our own UI server is genuinely alive."""
+    if not _probe_running_ui():
+        return False
     try:
         user32 = ctypes.windll.user32
         found = []
@@ -1040,11 +1073,15 @@ def bring_existing_window_to_front():
         @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
         def enum_cb(hwnd, _):
             if user32.IsWindowVisible(hwnd):
+                cls_buf = ctypes.create_unicode_buffer(128)
+                user32.GetClassNameW(hwnd, cls_buf, 128)
+                if cls_buf.value in ("CabinetWClass", "ExploreWClass"):
+                    return True
                 length = user32.GetWindowTextLengthW(hwnd)
                 if length > 0:
                     buf = ctypes.create_unicode_buffer(length + 1)
                     user32.GetWindowTextW(hwnd, buf, length + 1)
-                    if "PerAppProxy" in buf.value:
+                    if UI_WINDOW_TITLE in buf.value:
                         found.append(hwnd)
                         return False
             return True
@@ -1156,4 +1193,14 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Exception:
+        import traceback
+        try:
+            os.makedirs(LOG_DIR, exist_ok=True)
+            with open(os.path.join(LOG_DIR, "ui-error.log"), "a", encoding="utf-8") as ef:
+                ef.write("\n[%s]\n%s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), traceback.format_exc()))
+        except Exception:
+            pass
+        raise

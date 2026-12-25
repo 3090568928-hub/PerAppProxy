@@ -1,6 +1,6 @@
 # PerAppProxy 分应用代理（No-TUN）使用说明
 
-> **开箱即用安装包下载**：请直接前往右侧 **Releases** 页面下载 PerAppProxy-分享版.zip（已内置免安装 Python 3.12、sing-box 1.14.3 与 ProxyBridge 4.4.0 安装包，解压后双击 `1-安装并启动.bat` 即可使用）。
+> **开箱即用安装包下载**：请直接前往右侧 **Releases** 页面下载 [Releases 最新版](https://github.com/3090568928-hub/PerAppProxy/releases/latest) 中的 `PerAppProxy-v2.2.1-Windows-x64.zip`（已内置免安装 Python 3.12、sing-box 1.14.3 与 ProxyBridge 4.4.0 安装包，解压后双击 `1-安装并启动.bat` 即可使用）。
 
 **PerAppProxy** 是一款轻量、干净的 Windows 10/11 (64位) **按程序分流代理工具**：
 
