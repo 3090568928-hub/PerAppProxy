@@ -1,0 +1,18 @@
+# Runtime & local secrets/state
+config/sing-box.json
+config/sing-box.next.json
+config/app-rules.json
+config/proxybridge-profile.json
+logs/
+state/
+backups/
+app/__pycache__/
+*.pyc
+*.log
+*.pid
+*.bak*
+
+# Large third-party binaries (bundled in Release zip)
+app/sing-box.exe
+installers/
+runtime/

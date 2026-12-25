@@ -1,0 +1,9 @@
+{
+  "enabled": true,
+  "node_id": "",
+  "auto_failover": false,
+  "selector_mode": true,
+  "v2rayN_dir": "",
+  "local_port": 18080,
+  "clash_port": 9090
+}
