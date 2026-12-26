@@ -683,10 +683,129 @@ class TestPortableV230AndSingleInstance(unittest.TestCase):
             )
         ]
         # Verify decoded tokens match intended guard checks (length > 0)
-        for rel in ("app/gen_config.py", "app/init_state.py", "app/setup_profile.py", "app/ui_server.py", "app/setup-elevated.ps1", "app/setup-user.ps1"):
+        for rel in ("app/gen_config.py", "app/init_state.py", "app/setup_profile.py", "app/ui_server.py", "app/ui/index.html", "app/setup-elevated.ps1", "app/setup-user.ps1", "README.md", "使用说明.md", "使用说明.html", "1-安装并启动.bat", "2-完全卸载.bat"):
             txt = read_text(os.path.join(APP_ROOT, rel.replace("/", os.sep)))
             for tok in banned:
                 self.assertNotIn(tok, txt, rel)
+
+
+class TestV231SmartSplitAndRefinedUi(unittest.TestCase):
+    def _copy_rules(self, target_dir):
+        os.makedirs(target_dir, exist_ok=True)
+        for tag, fname in gen_config.RULE_SET_FILES:
+            src = os.path.join(RULES_SRC, fname)
+            self.assertTrue(os.path.isfile(src), "missing rule set: " + src)
+            shutil.copy2(src, os.path.join(target_dir, fname))
+
+    def test_perapp_offline_smart_split_rule_order_and_local_srs(self):
+        with tempfile.TemporaryDirectory() as td:
+            rules_dir = os.path.join(td, "config", "rules")
+            self._copy_rules(rules_dir)
+            _write_nodes_txt(td, [SYNTH_VLESS])
+            cfg, _rt, _nodes, _chosen, _nmap = gen_config.build(
+                {"local_port": 18080, "clash_port": 9090, "selector_mode": False, "node_id": ""},
+                td,
+                mode="perapp",
+            )
+            route = cfg["route"]
+            self.assertEqual(route["final"], "proxy")
+            rsets = route.get("rule_set") or []
+            self.assertEqual(
+                [rs["tag"] for rs in rsets],
+                ["geosite-google", "geosite-gfw", "geosite-cn", "geoip-cn"],
+            )
+            for rs in rsets:
+                self.assertEqual(rs["type"], "local")
+                self.assertEqual(rs["format"], "binary")
+                self.assertTrue(os.path.normcase(rs["path"]).startswith(os.path.normcase(rules_dir)))
+
+            rules = route["rules"]
+            self.assertEqual(rules[0], {"ip_is_private": True, "outbound": "direct"})
+            self.assertEqual(rules[1]["outbound"], "direct")
+            self.assertEqual(rules[1]["domain_suffix"], ["local", "lan", "localhost"])
+            self.assertEqual(rules[2]["outbound"], "direct")
+            self.assertIn("taobao.com", rules[2]["domain_suffix"])
+            self.assertIn("weixin.qq.com", rules[2]["domain_suffix"])
+            self.assertEqual(rules[3], {"rule_set": ["geosite-google", "geosite-gfw"], "outbound": "proxy"})
+            self.assertEqual(rules[4]["outbound"], "proxy")
+            self.assertIn("google.com", rules[4]["domain_suffix"])
+            self.assertEqual(rules[5], {"rule_set": ["geosite-cn", "geoip-cn"], "outbound": "direct"})
+
+            if os.path.exists(SINGBOX_EXE):
+                cfg_path = os.path.join(td, "perapp.json")
+                with open(cfg_path, "w", encoding="utf-8") as f:
+                    json.dump(cfg, f, ensure_ascii=False, indent=2)
+                cp = subprocess.run([SINGBOX_EXE, "check", "-c", cfg_path], capture_output=True, text=True)
+                self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+
+    def test_perapp_smart_split_degrades_gracefully_without_srs(self):
+        with tempfile.TemporaryDirectory() as td:
+            _write_nodes_txt(td, [SYNTH_VLESS])
+            cfg, _rt, _nodes, _chosen, _nmap = gen_config.build(
+                {"local_port": 18080, "clash_port": 9090, "selector_mode": False, "node_id": ""},
+                td,
+                mode="perapp",
+            )
+            route = cfg["route"]
+            self.assertFalse(route.get("rule_set"))
+            self.assertEqual(route["final"], "proxy")
+            self.assertTrue(any(r.get("outbound") == "direct" and "taobao.com" in (r.get("domain_suffix") or []) for r in route["rules"]))
+            self.assertTrue(any(r.get("outbound") == "proxy" and "google.com" in (r.get("domain_suffix") or []) for r in route["rules"]))
+
+    def test_tun_offline_smart_split_uses_tun_home_rules_dir(self):
+        with tempfile.TemporaryDirectory() as td:
+            tun_rules = os.path.join(td, "rules")
+            cfg = build_tun_config(td, lines=[SYNTH_VLESS])
+            rsets = cfg["route"].get("rule_set") or []
+            self.assertEqual({rs["tag"] for rs in rsets}, {"geosite-google", "geosite-gfw", "geosite-cn", "geoip-cn"})
+            for rs in rsets:
+                self.assertEqual(rs["type"], "local")
+                self.assertEqual(rs["format"], "binary")
+                self.assertTrue(os.path.normcase(rs["path"]).startswith(os.path.normcase(tun_rules)))
+            dns_rules = cfg["dns"]["rules"]
+            self.assertTrue(any(r.get("rule_set") == ["geosite-cn"] and r.get("server") == "dns-cn" for r in dns_rules))
+            self.assertTrue(any(set(r.get("rule_set") or []) == {"geosite-google", "geosite-gfw"} and r.get("server") == "dns-proxy" for r in dns_rules))
+            self.assertTrue(any(set(r.get("rule_set") or []) == {"geosite-cn", "geoip-cn"} and r.get("outbound") == "direct" for r in cfg["route"]["rules"]))
+
+    def test_ui_html_v231_refined_style_and_portable_controls(self):
+        html = read_text(os.path.join(APP_DIR, "ui", "index.html"))
+        for marker in (
+            "#151923",
+            "v2.3.1",
+            ".mode-deck",
+            'id="spark-svg"',
+            "renderSparkline",
+            "sig-bars",
+            "kpi-speed-down",
+            "kpi-speed-up",
+            "openNodesConfigModal",
+            'id="nodes-modal"',
+            "saveNodesConfig",
+            "empty-setup",
+            "unconfigured",
+            "(n.protocol || 'NODE').toUpperCase()",
+            HINT_TEXT,
+        ):
+            self.assertIn(marker, html, "missing UI marker: " + marker)
+        for forbidden in ("请检查 v2rayN 数据库", "本地 V2 内核", "本地 V2 代理", "从 v2rayN 同步节点并重载"):
+            self.assertNotIn(forbidden, html, "unexpected desktop-only text in UI: " + forbidden)
+        self.assertEqual(html.count('class="mode-btn'), 4)
+        s_start = html.find("<script>")
+        s_end = html.rfind("</script>")
+        self.assertTrue(0 < s_start < s_end, "script block missing")
+        node_bin = shutil.which("node")
+        if node_bin:
+            with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8", delete=False) as tf:
+                tf.write(html[s_start + len("<script>"):s_end])
+                js_path = tf.name
+            try:
+                cp = subprocess.run([node_bin, "--check", js_path], capture_output=True, text=True)
+                self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+            finally:
+                try:
+                    os.remove(js_path)
+                except OSError:
+                    pass
 
 
 if __name__ == "__main__":

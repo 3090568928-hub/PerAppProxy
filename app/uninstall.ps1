@@ -1,4 +1,4 @@
-﻿# Elevated uninstall for PerAppProxy v2.3.0 + TUN helper + ProxyBridge integration.
+﻿# Elevated uninstall for PerAppProxy v2.3.1 + TUN helper + ProxyBridge integration.
 $ErrorActionPreference = 'SilentlyContinue'
 $root = Split-Path -Parent $PSScriptRoot
 $state = Join-Path $root 'state'

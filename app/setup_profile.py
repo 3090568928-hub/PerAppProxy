@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Manage per-app rules (config/app-rules.json) and write ProxyBridge profile (v2.3.0)."""
+"""Manage per-app rules (config/app-rules.json) and write ProxyBridge profile (v2.3.1)."""
 import argparse
 import json
 import os

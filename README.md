@@ -1,6 +1,6 @@
-# PerAppProxy v2.3.0 — Windows 四模式互斥分流代理
+# PerAppProxy v2.3.1 — Windows 四模式互斥分流代理
 
-> **开箱即用安装包下载**：请直接前往右侧 **Releases** 页面下载 [Releases 最新版](https://github.com/3090568928-hub/PerAppProxy/releases/latest) 中的 `PerAppProxy-v2.3.0-Windows-x64.zip`（已内置免安装 Python 3.12、`sing-box 1.14.3`、`wintun.dll`、开源分流规则集 `.srs` 与 `ProxyBridge 4.4.0` 安装包，解压后双击 `1-安装并启动.bat` 即可使用）。
+> **开箱即用安装包下载**：请直接前往右侧 **Releases** 页面下载 [Releases 最新版](https://github.com/3090568928-hub/PerAppProxy/releases/latest) 中的 `PerAppProxy-v2.3.1-Windows-x64.zip`（已内置免安装 Python 3.12、`sing-box 1.14.3`、`wintun.dll`、开源分流规则集 `.srs` 与 `ProxyBridge 4.4.0` 安装包，解压后双击 `1-安装并启动.bat` 即可使用）。
 
 **PerAppProxy** 是一款轻量、安全、零私人数据的 Windows 10/11 (64位) **四模式互斥分流代理工具**：
 
@@ -11,7 +11,20 @@
 
 ---
 
-## 一、四模式互斥切换（v2.3.0 核心升级）
+## 一、v2.3.1 升级亮点（Web 控制台精修 + 离线智能分流校验）
+
+- **Web 控制台「原风格精修版」UI**：
+  - 保留温润深岩蓝灰 `#151923` 配色体系（兼容浅色主题）。
+  - 单行清爽顶栏 + 独立四模式切换条（`.mode-deck`），彻底修复窄屏/小窗顶栏折行。
+  - 双行实时速率（`↓` / `↑`）+ 20 点 SVG 迷你实时速率曲线（`spark-svg`），彻底修复速率截断。
+  - 节点延迟徽章新增 3 格信号条（`sig-bars`），并完整保留便携版「管理节点」弹窗、空节点 `unconfigured` 引导与多协议标识。
+- **离线 `geosite-cn` / `geoip-cn` 智能分流校验增强**：
+  - 内置零外网下载的 `config\rules\{geosite-cn,geoip-cn,geosite-google,geosite-gfw}.srs` 二进制规则集，完整兼容四模式互斥切换与便携多协议 `config\nodes.txt` + `config\routing.json`。
+  - 扩展离线单测覆盖 `perapp` / `tun` 规则顺序、缺 `.srs` 优雅降级、UI 精修版与便携节点管理兼容性。
+
+---
+
+## 二、四模式互斥切换（v2.3.0 核心架构）
 
 由常驻守护控制器 `controller.ps1` 作为唯一状态机属主管理（配置文件 `config\modes.json`，切换过程持有明确过渡态，防止守护线程竞态）：
 
@@ -33,7 +46,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\app\set-mode.ps1 -Mode per
 
 ---
 
-## 二、v2.3.0 红队安全与自愈加固
+## 三、v2.3.0 红队安全与自愈加固
 
 1. **彻底消灭高权写低权目录（防 Symlink / Junction 提权覆盖）**
    - 提权助手 `app\tun\tun-helper.ps1` **不再向用户目录写入或删除任何文件**；执行结果固定写入管理员保护目录 `%ProgramData%\PerAppProxy\run\tun-result.json`。
@@ -54,7 +67,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\app\set-mode.ps1 -Mode per
 
 ---
 
-## 三、3 分钟快速上手
+## 四、3 分钟快速上手
 
 ### 第 1 步：解压到固定位置
 将整个 `PerAppProxy` 文件夹解压到一个**长期不移动的位置**（推荐 `D:\PerAppProxy` 或 `C:\PerAppProxy`）。
@@ -80,7 +93,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\app\set-mode.ps1 -Mode per
 
 ---
 
-## 四、常见问题与应急恢复
+## 五、常见问题与应急恢复
 
 | 现象 | 排查 / 解决方法 |
 |---|---|
@@ -101,7 +114,7 @@ New-Item ".\state\restart.flag" -Force | Out-Null
 
 ---
 
-## 五、完全卸载
+## 六、完全卸载
 
 1. 双击文件夹里的 **`2-完全卸载.bat`**，在管理员确认里点「是」。
 2. 脚本会自动停止提权 TUN 核心并恢复服务、移除 `\PerAppProxy-Tun` 与 `\PerAppProxy-Controller` 计划任务、停止本地控制器/内核/面板、删除 `%ProgramFiles%\PerAppProxy` 与 `%ProgramData%\PerAppProxy`、静默卸载 ProxyBridge 服务与 WinDivert 驱动，并清理开机自启项与桌面快捷方式。
@@ -109,7 +122,7 @@ New-Item ".\state\restart.flag" -Force | Out-Null
 
 ---
 
-## 六、开源组件致谢
+## 七、开源组件致谢
 
 - **ProxyBridge** v4.4.0（MIT License）— Windows 进程级透明分流（基于 WinDivert）
 - **sing-box** v1.14.3（GPL-3.0）— 高性能通用代理内核与 Clash API 控制面

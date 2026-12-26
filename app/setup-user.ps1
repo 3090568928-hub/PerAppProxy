@@ -1,4 +1,4 @@
-﻿# Non-elevated user setup for PerAppProxy v2.3.0:
+﻿# Non-elevated user setup for PerAppProxy v2.3.1:
 # init config, write ProxyBridge profile, startup entries, shortcuts, start controller.
 param(
     [switch]$HotReload,

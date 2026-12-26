@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Generate sing-box config for PerAppProxy v2.3.0 (perapp / tun / game / pure).
+"""Generate sing-box config for PerAppProxy v2.3.1 (perapp / tun / game / pure).
 
 Node sources (automatically merged, deduplicated):
   1. config/nodes.txt  — one share link per line (vless://, trojan://, vmess://, ss://)

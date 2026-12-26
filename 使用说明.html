@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>PerAppProxy v2.3.0 使用说明 · Windows 四模式互斥分流代理</title>
+<title>PerAppProxy v2.3.1 使用说明 · Windows 四模式互斥分流代理</title>
 <style>
   :root {
     --bg: #f8fafc; --card: #ffffff; --text: #0f172a; --muted: #475569;
@@ -47,8 +47,8 @@
 <body>
 <div class="wrap">
   <div class="hero">
-    <h1>PerAppProxy v2.3.0 使用说明</h1>
-    <p>Windows 四模式互斥分流代理：分应用 / 全域 TUN / 游戏·保AI / 游戏·零驱动，带红队安全加固与开机自愈。</p>
+    <h1>PerAppProxy v2.3.1 使用说明</h1>
+    <p>Windows 四模式互斥分流代理：分应用 / 全域 TUN / 游戏·保AI / 游戏·零驱动；v2.3.1 精修控制台 UI（防折行、防速率截断、实时速率曲线、延迟信号条）并校验离线智能分流。</p>
     <div class="badges">
       <span class="badge g">Windows 10 / 11 (64位)</span>
       <span class="badge">四模式互斥一键切换</span>
@@ -110,7 +110,7 @@
   </div>
 
   <div class="tip">
-    <strong>升级与共存提醒：</strong>已安装 v2.2.x 的用户覆盖更新后请双击运行一次 <code>1-安装并启动.bat</code> 以部署新提权助手与安全权限（原有节点与开关保留）。请勿同时开启其他代理软件的 TUN 模式或 Windows 系统代理。
+    <strong>升级与共存提醒：</strong>从 v2.3.0 升级解压覆盖并重启控制台即可；从 v2.2.x 升级请双击运行一次 <code>1-安装并启动.bat</code> 以部署新提权助手与安全权限（原有节点与开关保留）。请勿同时开启其他代理软件的 TUN 模式或 Windows 系统代理。
   </div>
 
   <h2>三、红队安全与自愈加固（v2.3.0）</h2>
@@ -143,7 +143,7 @@
     双击目录里的 <code>2-完全卸载.bat</code>，点管理员确认「是」即可自动停止全部后台进程、清理提权助手与保护目录、移除计划任务/开机自启/快捷方式，并静默卸载 ProxyBridge 服务和驱动。完成后直接删除本文件夹即可。
   </div>
 
-  <div class="foot">PerAppProxy v2.3.0 · 基于开源组件 ProxyBridge 4.4.0 (MIT)、sing-box 1.14.3 (GPL-3.0)、Wintun、sing-geosite/geoip 与 Python 3.12 Embeddable</div>
+  <div class="foot">PerAppProxy v2.3.1 · 基于开源组件 ProxyBridge 4.4.0 (MIT)、sing-box 1.14.3 (GPL-3.0)、Wintun、sing-geosite/geoip 与 Python 3.12 Embeddable</div>
 </div>
 </body>
 </html>
