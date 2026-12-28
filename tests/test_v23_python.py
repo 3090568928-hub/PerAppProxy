@@ -680,13 +680,30 @@ class TestPortableV230AndSingleInstance(unittest.TestCase):
                 b"ZGVlcHNlZWstaGFybmVzcw==",
                 b"5qmZ5a2Q55qu",
                 b"aWxpbmthaQ==",
+                b"MDA4SVA=",
+                b"MTkyLjE2OC4zMS4=",
+                b"REVTS1RPUC04MjhRTjNP",
+                b"REVTS1RPUC1NMzM4QlZO",
+                b"QzpcVXNlcnNcQQ==",
+                b"NDgwMzQ5NTM2MjgxMzEzMDY3Ng==",
+                b"NDk1MjYyNjE1NjI0Mzg3OTU2Mw==",
             )
         ]
-        # Verify decoded tokens match intended guard checks (length > 0)
-        for rel in ("app/gen_config.py", "app/init_state.py", "app/setup_profile.py", "app/ui_server.py", "app/ui/index.html", "app/setup-elevated.ps1", "app/setup-user.ps1", "README.md", "使用说明.md", "使用说明.html", "1-安装并启动.bat", "2-完全卸载.bat"):
-            txt = read_text(os.path.join(APP_ROOT, rel.replace("/", os.sep)))
-            for tok in banned:
-                self.assertNotIn(tok, txt, rel)
+        skip_exts = {".srs", ".ico", ".png", ".exe", ".dll", ".zip"}
+        scanned = 0
+        for dirpath, dirnames, filenames in os.walk(APP_ROOT):
+            dirnames[:] = [d for d in dirnames if d not in (".git", "__pycache__")]
+            for fn in filenames:
+                ext = os.path.splitext(fn)[1].lower()
+                if ext in skip_exts:
+                    continue
+                fp = os.path.join(dirpath, fn)
+                rel = os.path.relpath(fp, APP_ROOT)
+                txt = read_text(fp)
+                scanned += 1
+                for tok in banned:
+                    self.assertNotIn(tok, txt, rel)
+        self.assertGreaterEqual(scanned, 20)
 
 
 class TestV231SmartSplitAndRefinedUi(unittest.TestCase):
@@ -771,7 +788,9 @@ class TestV231SmartSplitAndRefinedUi(unittest.TestCase):
         html = read_text(os.path.join(APP_DIR, "ui", "index.html"))
         for marker in (
             "#151923",
-            "v2.3.1",
+            "v2.4.0",
+            "hysteria2://",
+            "hysteria2 / hy2",
             ".mode-deck",
             'id="spark-svg"',
             "renderSparkline",
@@ -806,6 +825,236 @@ class TestV231SmartSplitAndRefinedUi(unittest.TestCase):
                     os.remove(js_path)
                 except OSError:
                     pass
+
+
+class TestV240Hysteria2CliAndLan(unittest.TestCase):
+    SYNTH_HY2 = (
+        "hysteria2://dummy-hy2-pass@203.0.113.10:443"
+        "?sni=example.com&alpn=h3&insecure=1&obfs=salamander"
+        "&obfs-password=dummy-obfs&mport=20000-30000#dummy-hy2"
+    )
+    SYNTH_HY2_SHORT = "hy2://dummy-hy2-short@203.0.113.21:8443?sni=example.org#dummy-hy2-short"
+
+    def test_hysteria2_uri_and_configtype7_four_modes_check(self):
+        import base64
+        import sqlite3
+
+        n1 = gen_config.parse_share_uri(self.SYNTH_HY2)
+        self.assertEqual(n1["protocol"], "hysteria2")
+        self.assertEqual(n1["network"], "udp")
+        self.assertEqual(n1["security"], "tls")
+        ob1 = n1["outbound"]
+        self.assertEqual(ob1["type"], "hysteria2")
+        self.assertEqual(ob1["server"], "203.0.113.10")
+        self.assertEqual(ob1["server_port"], 443)
+        self.assertEqual(ob1["password"], "dummy-hy2-pass")
+        self.assertTrue(ob1["tls"]["insecure"])
+        self.assertEqual(ob1["tls"]["alpn"], ["h3"])
+        self.assertEqual(ob1["obfs"], {"type": "salamander", "password": "dummy-obfs"})
+        self.assertEqual(ob1["server_ports"], ["20000:30000"])
+
+        b64_sub = base64.b64encode((self.SYNTH_HY2_SHORT + "\n").encode("utf-8")).decode("ascii")
+        expanded = gen_config.expand_nodes_text(b64_sub)
+        self.assertEqual(expanded, [self.SYNTH_HY2_SHORT])
+        n2 = gen_config.parse_share_uri(expanded[0])
+        self.assertEqual(n2["protocol"], "hysteria2")
+        self.assertEqual(n2["address"], "203.0.113.21")
+
+        with tempfile.TemporaryDirectory() as td:
+            vdir = os.path.join(td, "v2rayN")
+            db_dir = os.path.join(vdir, "guiConfigs")
+            os.makedirs(db_dir, exist_ok=True)
+            db_path = os.path.join(db_dir, "guiNDB.db")
+            con = sqlite3.connect(db_path)
+            con.execute(
+                """CREATE TABLE ProfileItem (
+                    IndexId TEXT, ConfigType INTEGER, Remarks TEXT, Address TEXT, Port INTEGER,
+                    Password TEXT, Network TEXT, StreamSecurity TEXT, Sni TEXT, Fingerprint TEXT,
+                    PublicKey TEXT, ShortId TEXT, AllowInsecure TEXT, RequestHost TEXT, Path TEXT,
+                    Security TEXT, ProtoExtra TEXT
+                )"""
+            )
+            con.execute(
+                "INSERT INTO ProfileItem VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    "hy2-db-1", 7, "db-hy2", "203.0.113.22", 443, "dummy-db-pw", "", "tls",
+                    "example.net", "", "", "", "true", "", "", "",
+                    json.dumps({"SalamanderPass": "sal-pw", "Ports": "30000-31000,32000-32500"}),
+                ),
+            )
+            con.execute(
+                "INSERT INTO ProfileItem VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    "vl-db-1", 5, "db-vless", "203.0.113.22", 443,
+                    "00000000-0000-0000-0000-000000000000", "tcp", "tls",
+                    "example.net", "chrome", "", "", "", "", "", "", "{}",
+                ),
+            )
+            con.commit()
+            con.close()
+
+            rules_dir = os.path.join(td, "rules")
+            os.makedirs(rules_dir, exist_ok=True)
+            if os.path.isdir(RULES_SRC):
+                for name in os.listdir(RULES_SRC):
+                    if name.endswith(".srs"):
+                        shutil.copy2(os.path.join(RULES_SRC, name), os.path.join(rules_dir, name))
+            _write_nodes_txt(td, [self.SYNTH_HY2])
+            routing = {"local_port": 18080, "clash_port": 9090, "selector_mode": True, "v2rayN_dir": vdir}
+
+            for mode in modes.VALID_MODES:
+                cfg, _rt, nodes, _ch, nmap = gen_config.build(routing, td, mode=mode, tun_home=td)
+                protos = {n["protocol"] for n in nodes}
+                self.assertIn("hysteria2", protos)
+                self.assertIn("vless", protos)
+                self.assertTrue(any(m["protocol"] == "hysteria2" for m in nmap))
+                if os.path.exists(SINGBOX_EXE):
+                    cp = os.path.join(td, "hy2-%s.json" % mode)
+                    with open(cp, "w", encoding="utf-8") as f:
+                        json.dump(cfg, f, ensure_ascii=False, indent=2)
+                    p = subprocess.run([SINGBOX_EXE, "check", "-c", cp], capture_output=True, text=True, timeout=30)
+                    self.assertEqual(p.returncode, 0, "%s: %s%s" % (mode, p.stdout, p.stderr))
+                if mode == "tun":
+                    cfg_path = os.path.join(td, "hy2-tun-ps.json")
+                    with open(cfg_path, "w", encoding="utf-8") as f:
+                        json.dump(cfg, f, ensure_ascii=False, indent=2)
+                    ps_script = os.path.join(td, "val_hy2.ps1")
+                    with open(ps_script, "w", encoding="ascii", newline="\n") as f:
+                        f.write(
+                            "$ErrorActionPreference='Stop'\n"
+                            ". $env:PAP_TUNLIB\n"
+                            "$cfg = Get-Content -LiteralPath $env:PAP_CFG -Raw -Encoding UTF8\n"
+                            "$res = Test-TunConfig -Config $cfg -TunHome $env:PAP_TUNHOME\n"
+                            "if ($res.Ok) { Write-Output 'VALID_OK'; exit 0 }\n"
+                            "Write-Output ('VALID_FAIL: ' + ($res.Errors -join '; ')); exit 1\n"
+                        )
+                    env = dict(os.environ)
+                    env["PAP_TUNLIB"] = TUN_LIB
+                    env["PAP_CFG"] = cfg_path
+                    env["PAP_TUNHOME"] = td
+                    pr = subprocess.run(
+                        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps_script],
+                        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=40, env=env,
+                    )
+                    self.assertEqual(pr.returncode, 0, pr.stdout + pr.stderr)
+                    self.assertIn("VALID_OK", pr.stdout)
+
+    def test_ui_server_hy2_same_port_collision_and_cli_proc(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as td:
+            saved = {}
+            for name in ("APP_ROOT", "STATE_DIR", "CONFIG_DIR", "LOG_DIR"):
+                saved[name] = getattr(ui_server, name)
+            ui_server.APP_ROOT = td
+            ui_server.STATE_DIR = os.path.join(td, "state")
+            ui_server.CONFIG_DIR = os.path.join(td, "config")
+            ui_server.LOG_DIR = os.path.join(td, "logs")
+            os.makedirs(ui_server.STATE_DIR, exist_ok=True)
+            os.makedirs(ui_server.CONFIG_DIR, exist_ok=True)
+            try:
+                _write_nodes_txt(td, [SYNTH_VLESS, self.SYNTH_HY2])
+                cfg, _rt, _nodes, _ch, _nmap = gen_config.build(
+                    {"local_port": 18080, "clash_port": 9090, "selector_mode": True, "node_id": ""},
+                    td,
+                    mode="perapp",
+                )
+                with open(os.path.join(ui_server.CONFIG_DIR, "sing-box.json"), "w", encoding="utf-8") as f:
+                    json.dump(cfg, f)
+                # Intentionally omit nodes-map.json so tag matching relies on (server, port, protocol).
+                tmap = ui_server.read_singbox_tag_map()
+                self.assertEqual(tmap["node-1"]["protocol"], "vless")
+                self.assertEqual(tmap["node-2"]["protocol"], "hysteria2")
+                with mock.patch.object(ui_server, "clash_req", side_effect=RuntimeError("offline")):
+                    payload = ui_server.build_nodes_payload()
+                by_tag = {n["tag"]: n for n in payload["nodes"]}
+                self.assertEqual(by_tag["node-1"]["protocol"], "vless")
+                self.assertEqual(by_tag["node-1"]["remarks"], "dummy-vless")
+                self.assertEqual(by_tag["node-2"]["protocol"], "hysteria2")
+                self.assertEqual(by_tag["node-2"]["remarks"], "dummy-hy2")
+                self.assertEqual(by_tag["node-2"]["network"], "udp")
+
+                rt = ui_server.RuntimeState("tok")
+                with mock.patch.object(ui_server, "check_proc_running", side_effect=lambda name: name == "ProxyBridge_CLI.exe"):
+                    procs = rt.get_procs()
+                self.assertTrue(procs["proxy_bridge"])
+                self.assertFalse(procs["sing_box"])
+            finally:
+                for name, val in saved.items():
+                    setattr(ui_server, name, val)
+
+    def test_allow_lan_default_loopback_and_opt_in(self):
+        tpl = json.loads(read_text(os.path.join(APP_ROOT, "config", "routing.json")))
+        self.assertIs(tpl.get("allow_lan"), False)
+        for mode in modes.VALID_MODES:
+            inb = gen_config.build_inbounds(mode=mode, port=18080, allow_lan=False)
+            mixed = [i for i in inb if i["type"] == "mixed"][0]
+            self.assertEqual(mixed["listen"], "127.0.0.1", mode)
+
+        for mode in ("perapp", "game", "pure"):
+            inb = gen_config.build_inbounds(mode=mode, port=18080, allow_lan=True)
+            mixed = [i for i in inb if i["type"] == "mixed"][0]
+            self.assertEqual(mixed["listen"], "0.0.0.0", mode)
+        tun_inb = gen_config.build_inbounds(mode="tun", port=18080, allow_lan=True)
+        tun_mixed = [i for i in tun_inb if i["type"] == "mixed"][0]
+        self.assertEqual(tun_mixed["listen"], "127.0.0.1")
+
+        with tempfile.TemporaryDirectory() as td:
+            rules_dir = os.path.join(td, "rules")
+            os.makedirs(rules_dir, exist_ok=True)
+            _write_nodes_txt(td, [self.SYNTH_HY2])
+            cfg, _rt, _n, _c, _m = gen_config.build(
+                {"local_port": 18080, "clash_port": 9090, "allow_lan": True},
+                td,
+                mode="perapp",
+                tun_home=td,
+            )
+            self.assertEqual(cfg["inbounds"][0]["listen"], "0.0.0.0")
+            self.assertEqual(cfg["experimental"]["clash_api"]["external_controller"], "127.0.0.1:9090")
+
+        init_src = read_text(os.path.join(APP_DIR, "init_state.py"))
+        self.assertIn('"allow_lan": False', init_src)
+        self.assertIn('state["allow_lan"] = bool(old["allow_lan"])', init_src)
+
+    def test_v240_icons_controller_and_setup_profile(self):
+        from unittest import mock
+
+        for fn in ("perapp-proxy.ico", "proxybridge.ico", "tray-running.ico", "tray-off.ico", "tray-error.ico"):
+            fp = os.path.join(APP_DIR, "ui", fn)
+            self.assertTrue(os.path.isfile(fp), "missing icon: " + fn)
+            with open(fp, "rb") as f:
+                hdr = f.read(4)
+            self.assertEqual(hdr, b"\x00\x00\x01\x00", "invalid ICO header: " + fn)
+
+        ctrl = read_text(os.path.join(APP_DIR, "controller.ps1"))
+        for marker in (
+            "ProxyBridge_CLI",
+            "Get-TrayIcon",
+            "Dispose-TrayIcons",
+            "Hide-PbTrayIcon",
+            "unconfigured",
+            "Save-ModeState",
+        ):
+            self.assertIn(marker, ctrl)
+        self.assertGreaterEqual(ctrl.count("Save-ModeState"), 9)
+
+        su = read_text(os.path.join(APP_DIR, "setup-user.ps1"))
+        self.assertIn("Remove-ItemProperty -Path $runKey -Name 'ProxyBridge'", su)
+        self.assertIn("perapp-proxy.ico", su)
+        self.assertIn("proxybridge.ico", su)
+
+        with tempfile.TemporaryDirectory() as td:
+            cfg_dir = os.path.join(td, "config")
+            os.makedirs(cfg_dir, exist_ok=True)
+            with open(os.path.join(cfg_dir, "app-rules.json"), "w", encoding="utf-8") as f:
+                json.dump({"github_global": True, "apps": []}, f)
+            fake_appdata = os.path.join(td, "appdata")
+            os.makedirs(fake_appdata, exist_ok=True)
+            with mock.patch.dict(os.environ, {"APPDATA": fake_appdata}):
+                setup_profile.write_proxybridge_profile(mode="perapp", root=td)
+            with open(os.path.join(fake_appdata, "ProxyBridge", "settings.json"), "r", encoding="utf-8") as f:
+                settings = json.load(f)
+            self.assertIs(settings.get("StartWithWindows"), False)
 
 
 if __name__ == "__main__":

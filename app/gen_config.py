@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Generate sing-box config for PerAppProxy v2.3.1 (perapp / tun / game / pure).
+"""Generate sing-box config for PerAppProxy v2.4.0 (perapp / tun / game / pure).
 
 Node sources (automatically merged, deduplicated):
-  1. config/nodes.txt  — one share link per line (vless://, trojan://, vmess://, ss://)
+  1. config/nodes.txt  — one share link per line (vless://, trojan://, vmess://, ss://, hysteria2://, hy2://)
                          also accepts raw Base64-encoded subscription text.
   2. Optional v2rayN SQLite database (guiConfigs/guiNDB.db) if v2rayN_dir is set.
+
+v2.4.0 additions:
+  - Hysteria2 share links (hysteria2:// / hy2://) and v2rayN ConfigType=7
+    (supports SNI, ALPN, insecure, Salamander obfs, and port hopping server_ports).
+  - Optional ``allow_lan`` (default False): when explicitly enabled outside TUN
+    mode, the mixed proxy listens on 0.0.0.0; Clash API always stays on 127.0.0.1.
 
 v2.3 hardening (TUN leak prevention):
   - TUN inbound owns both IPv4 and IPv6 addresses so auto_route takes over the
@@ -353,6 +359,62 @@ def parse_ss_uri(uri):
     }
 
 
+def parse_hysteria2_uri(uri):
+    p = urllib.parse.urlsplit(uri)
+    if p.scheme.lower() not in ("hysteria2", "hy2"):
+        raise RuntimeError("非 hysteria2 链接")
+    user = urllib.parse.unquote(p.username or "").strip()
+    if p.password is not None:
+        password = "%s:%s" % (user, urllib.parse.unquote(p.password))
+    else:
+        password = user
+    server = (p.hostname or "").strip()
+    port = int(p.port or 443)
+    if not password or not server:
+        raise RuntimeError("Hysteria2 链接缺少密码或服务器地址")
+    q = {k.lower(): v[0] for k, v in urllib.parse.parse_qs(p.query, keep_blank_values=True).items() if v}
+    remarks = urllib.parse.unquote(p.fragment or "").strip() or ("%s:%d" % (server, port))
+    sni = (q.get("sni") or q.get("peer") or server).strip()
+    tls = {"enabled": True, "server_name": sni}
+    if (q.get("insecure") or q.get("allowinsecure") or "").strip().lower() in ("1", "true"):
+        tls["insecure"] = True
+    alpn_raw = (q.get("alpn") or "").strip()
+    if alpn_raw:
+        alpn_list = [a.strip() for a in alpn_raw.split(",") if a.strip()]
+        if alpn_list:
+            tls["alpn"] = alpn_list
+    ob = {
+        "type": "hysteria2",
+        "server": server,
+        "server_port": port,
+        "password": password,
+        "tls": tls,
+    }
+    obfs_type = (q.get("obfs") or "").strip().lower()
+    obfs_pw = (q.get("obfs-password") or q.get("obfs_password") or "").strip()
+    if obfs_type == "salamander" and obfs_pw:
+        ob["obfs"] = {"type": "salamander", "password": obfs_pw}
+    elif obfs_type and obfs_type != "none":
+        raise RuntimeError("暂不支持的 Hysteria2 混淆类型: " + obfs_type)
+    mport_raw = (q.get("mport") or q.get("ports") or "").strip()
+    if mport_raw:
+        sp = [x.strip().replace("-", ":") for x in mport_raw.split(",") if x.strip()]
+        if sp:
+            ob["server_ports"] = sp
+    nid = make_node_id("uri", "hysteria2|%s|%d|%s" % (server, port, password))
+    return {
+        "id": nid,
+        "source": "nodes.txt",
+        "protocol": "hysteria2",
+        "remarks": remarks,
+        "address": server,
+        "port": port,
+        "network": "udp",
+        "security": "tls",
+        "outbound": ob,
+    }
+
+
 def parse_share_uri(uri):
     u = (uri or "").strip()
     low = u.lower()
@@ -364,11 +426,14 @@ def parse_share_uri(uri):
         return parse_vmess_uri(u)
     if low.startswith("ss://"):
         return parse_ss_uri(u)
+    if low.startswith(("hysteria2://", "hy2://")):
+        return parse_hysteria2_uri(u)
     raise RuntimeError("暂不支持的链接协议: " + u[:24])
 
 
 def expand_nodes_text(raw_text):
     """Extract share URIs from plain lines or a Base64-encoded subscription block."""
+    supported = ("vless://", "trojan://", "vmess://", "ss://", "hysteria2://", "hy2://")
     lines = []
     for ln in (raw_text or "").splitlines():
         s = ln.strip()
@@ -379,14 +444,14 @@ def expand_nodes_text(raw_text):
     uris = []
     for s in lines:
         low = s.lower()
-        if low.startswith(("vless://", "trojan://", "vmess://", "ss://")):
+        if low.startswith(supported):
             uris.append(s)
         elif len(s) > 24 and "://" not in s and " " not in s:
             try:
                 decoded = b64_decode_relaxed(s)
                 for sub in decoded.splitlines():
                     sub = sub.strip()
-                    if sub.lower().startswith(("vless://", "trojan://", "vmess://", "ss://")):
+                    if sub.lower().startswith(supported):
                         uris.append(sub)
             except Exception:
                 pass
@@ -413,16 +478,31 @@ def load_nodes_from_txt(root):
     return parsed, errors
 
 
+def _row_get(r, key, default=None):
+    try:
+        if hasattr(r, "keys") and key not in r.keys():
+            return default
+        val = r[key]
+        return default if val is None else val
+    except (KeyError, IndexError, TypeError):
+        return default
+
+
 def _v2rayn_row_to_node(r):
-    ctype = int(r["ConfigType"] or 0)
-    addr = (r["Address"] or "").strip()
+    ctype = int(_row_get(r, "ConfigType", 0) or 0)
+    addr = (_row_get(r, "Address") or "").strip()
     port = int(r["Port"])
-    rem = (r["Remarks"] or "").strip() or ("%s:%d" % (addr, port))
-    net = (r["Network"] or "tcp").strip().lower()
-    sec = (r["StreamSecurity"] or "none").strip().lower() or "none"
+    rem = (_row_get(r, "Remarks") or "").strip() or ("%s:%d" % (addr, port))
+    default_net = "udp" if ctype == 7 else "tcp"
+    default_sec = "tls" if ctype == 7 else "none"
+    net = (_row_get(r, "Network") or default_net).strip().lower() or default_net
+    sec = (_row_get(r, "StreamSecurity") or default_sec).strip().lower() or default_sec
     pe = {}
     try:
-        pe = json.loads(r["ProtoExtra"] or "{}")
+        pe_raw = _row_get(r, "ProtoExtra") or "{}"
+        pe = json.loads(pe_raw) if isinstance(pe_raw, str) else (pe_raw or {})
+        if not isinstance(pe, dict):
+            pe = {}
     except Exception:
         pe = {}
 
@@ -501,6 +581,31 @@ def _v2rayn_row_to_node(r):
             "connect_timeout": "5s",
         }
         proto = "shadowsocks"
+    elif ctype == 7:  # Hysteria2
+        tls = {"enabled": True, "server_name": _row_get(r, "Sni") or addr}
+        if str(_row_get(r, "AllowInsecure") or "").strip().lower() in ("1", "true"):
+            tls["insecure"] = True
+        alpn_raw = str(_row_get(r, "Alpn") or "").strip()
+        if alpn_raw:
+            alpn_list = [x.strip() for x in alpn_raw.split(",") if x.strip()]
+            if alpn_list:
+                tls["alpn"] = alpn_list
+        ob = {
+            "type": "hysteria2",
+            "server": addr,
+            "server_port": port,
+            "password": r["Password"],
+            "tls": tls,
+        }
+        salamander = str(pe.get("SalamanderPass") or "")
+        if salamander:
+            ob["obfs"] = {"type": "salamander", "password": salamander}
+        ports_raw = str(pe.get("Ports") or _row_get(r, "Ports") or "").strip()
+        if ports_raw:
+            sp = [p.strip().replace("-", ":") for p in ports_raw.split(",") if p.strip()]
+            if sp:
+                ob["server_ports"] = sp
+        proto = "hysteria2"
     else:
         raise RuntimeError("unsupported ConfigType")
 
@@ -527,7 +632,7 @@ def load_nodes_from_v2rayn(routing):
     con = sqlite3.connect("file:" + db + "?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
     rows = con.execute(
-        "SELECT * FROM ProfileItem WHERE ConfigType IN (1, 3, 5, 6) ORDER BY rowid"
+        "SELECT * FROM ProfileItem WHERE ConfigType IN (1, 3, 5, 6, 7) ORDER BY rowid"
     ).fetchall()
     con.close()
 
@@ -609,13 +714,14 @@ def build_dns(mode="perapp", direct_procs=None, present_rule_sets=None):
     }
 
 
-def build_inbounds(mode="perapp", port=18080, strict_route=True):
+def build_inbounds(mode="perapp", port=18080, strict_route=True, allow_lan=False):
     if mode not in modes.VALID_MODES:
         raise ValueError("Unsupported mode: " + str(mode))
+    listen_addr = "0.0.0.0" if (mode != "tun" and allow_lan) else "127.0.0.1"
     mixed_in = {
         "type": "mixed",
         "tag": "mixed-in",
-        "listen": "127.0.0.1",
+        "listen": listen_addr,
         "listen_port": int(port),
     }
     if mode != "tun":
@@ -721,7 +827,7 @@ def build(routing, root, mode="perapp", tun_home=None, modes_cfg=None):
 
     nodes, errs = load_all_nodes(routing, root)
     if not nodes:
-        hint = "；".join(errs[:2]) if errs else "请在控制面板「管理节点」粘贴分享链接（支持 vless / trojan / vmess / ss）或填写 v2rayN 目录"
+        hint = "；".join(errs[:2]) if errs else "请在控制面板「管理节点」粘贴分享链接（支持 vless / trojan / vmess / ss / hysteria2 / hy2）或填写 v2rayN 目录"
         raise RuntimeError("尚未配置任何可用节点：" + hint)
 
     node_id = routing.get("node_id") or ""
@@ -825,7 +931,12 @@ def build(routing, root, mode="perapp", tun_home=None, modes_cfg=None):
             "output": log_output,
         },
         "dns": build_dns(mode=mode, direct_procs=direct_procs, present_rule_sets=present),
-        "inbounds": build_inbounds(mode=mode, port=port, strict_route=strict_route),
+        "inbounds": build_inbounds(
+            mode=mode,
+            port=port,
+            strict_route=strict_route,
+            allow_lan=bool(routing.get("allow_lan", False)),
+        ),
         "outbounds": proxy_outbounds + [
             {"type": "direct", "tag": "direct"},
         ],

@@ -967,7 +967,7 @@
       </div>
       <div>
         <div class="brand-name">PerAppProxy</div>
-        <div class="brand-sub" id="brand-sub">v2.3.1 · 四模式互斥</div>
+        <div class="brand-sub" id="brand-sub">v2.4.0 · 四模式互斥</div>
       </div>
     </div>
 
@@ -1150,7 +1150,7 @@
             <span>可用节点</span>
             <span class="pill pill-sky">点击卡片 0ms 热切换</span>
           </div>
-          <div class="sec-hint">支持 vless / trojan / vmess / ss 分享链接，或关联本机 v2rayN 节点库 · 点击 0ms 热切</div>
+          <div class="sec-hint">支持 vless / trojan / vmess / ss / hysteria2 / hy2 分享链接，或关联本机 v2rayN 节点库 · 点击 0ms 热切</div>
         </div>
 
         <div class="node-grid" id="node-grid"></div>
@@ -1254,7 +1254,7 @@
     <div class="modal-body">
       <div>
         <label class="field-label" for="nodes-textarea">节点分享链接（保存到 config\nodes.txt）</label>
-        <textarea class="textarea" id="nodes-textarea" placeholder="每行粘贴一条链接，支持：&#10;vless://...&#10;trojan://...&#10;vmess://...&#10;ss://...&#10;也支持直接粘贴 Base64 节点列表；以 # 开头为注释。"></textarea>
+        <textarea class="textarea" id="nodes-textarea" placeholder="每行粘贴一条链接，支持：&#10;vless://...&#10;trojan://...&#10;vmess://...&#10;ss://...&#10;hysteria2://...&#10;也支持直接粘贴 Base64 节点列表；以 # 开头为注释。"></textarea>
         <div class="field-hint">填入 2 个及以上节点时，会自动生成「自动择优 (auto-best)」分组并支持 0ms 热切换。</div>
       </div>
       <div>
@@ -1477,7 +1477,7 @@ function renderNodes() {
   if (!cachedNodes.length) {
     grid.innerHTML = `<div class="empty-setup" style="grid-column:1/-1">
       <h3>欢迎使用 PerAppProxy · 先导入你自己的节点</h3>
-      <p>本分享包不包含任何私人节点信息。点击下方按钮粘贴你自己的 <b>vless://</b>、<b>trojan://</b>、<b>vmess://</b>、<b>ss://</b> 链接，或关联你电脑上已有的 v2rayN 目录，保存后 1 秒内即可启动使用。</p>
+      <p>本分享包不包含任何私人节点信息。点击下方按钮粘贴你自己的 <b>vless://</b>、<b>trojan://</b>、<b>vmess://</b>、<b>ss://</b>、<b>hysteria2://</b> 链接，或关联你电脑上已有的 v2rayN 目录，保存后 1 秒内即可启动使用。</p>
       <button class="btn btn-green" style="padding:9px 18px;font-size:13px" onclick="openNodesConfigModal()">立即粘贴 / 导入节点</button>
     </div>`;
     return;

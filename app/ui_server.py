@@ -253,10 +253,11 @@ def read_singbox_tag_map():
     cfg = read_json(_core_cfg_path(), {})
     out = {}
     for ob in cfg.get("outbounds", []):
-        if ob.get("type") in ("vless", "trojan", "vmess", "shadowsocks") and ob.get("tag"):
+        if ob.get("type") in ("vless", "trojan", "vmess", "shadowsocks", "hysteria2") and ob.get("tag"):
             out[ob["tag"]] = {
                 "server": str(ob.get("server") or ""),
                 "port": int(ob.get("server_port") or 0),
+                "protocol": str(ob.get("type") or ""),
             }
     return out
 
@@ -462,7 +463,7 @@ class RuntimeState:
                 return dict(self.proc_cache)
         res = {
             "sing_box": check_proc_running("sing-box.exe"),
-            "proxy_bridge": check_proc_running("ProxyBridge.exe"),
+            "proxy_bridge": check_proc_running("ProxyBridge_CLI.exe") or check_proc_running("ProxyBridge.exe"),
         }
         with self.lock:
             self.proc_cache = res
@@ -571,7 +572,14 @@ def build_nodes_payload():
         nid = meta.get("id") or ""
         dbn = by_id.get(nid)
         if not dbn:
-            for proto_guess in ("vless", "trojan", "vmess", "shadowsocks"):
+            info_proto = info.get("protocol") or ""
+            if info_proto:
+                cand = by_addr_port.get((info["server"], info["port"], info_proto))
+                if cand:
+                    dbn = cand
+                    nid = cand["id"]
+        if not dbn:
+            for proto_guess in ("vless", "trojan", "vmess", "shadowsocks", "hysteria2"):
                 cand = by_addr_port.get((info["server"], info["port"], proto_guess))
                 if cand:
                     dbn = cand
@@ -583,9 +591,10 @@ def build_nodes_payload():
         if nid:
             seen_ids.add(nid)
         remarks = (dbn["remarks"] if dbn else (meta.get("remarks") or "%s:%s" % (info["server"], info["port"])))
-        proto = (dbn["protocol"] if dbn else (meta.get("protocol") or "node"))
+        proto = (dbn["protocol"] if dbn else (meta.get("protocol") or info.get("protocol") or "node"))
         sec = (dbn["security"] if dbn else (meta.get("security") or "tls"))
-        net = (dbn["network"] if dbn else (meta.get("network") or "tcp"))
+        default_net = "udp" if proto == "hysteria2" else "tcp"
+        net = (dbn["network"] if dbn else (meta.get("network") or default_net))
         src = (dbn["source"] if dbn else (meta.get("source") or "nodes.txt"))
         cards.append({
             "tag": tag,

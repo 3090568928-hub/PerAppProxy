@@ -1,6 +1,6 @@
-# PerAppProxy v2.3.1 — Windows 四模式互斥分流代理
+# PerAppProxy v2.4.0 — Windows 四模式互斥分流代理
 
-> **开箱即用安装包下载**：请直接前往右侧 **Releases** 页面下载 [Releases 最新版](https://github.com/3090568928-hub/PerAppProxy/releases/latest) 中的 `PerAppProxy-v2.3.1-Windows-x64.zip`（已内置免安装 Python 3.12、`sing-box 1.14.3`、`wintun.dll`、开源分流规则集 `.srs` 与 `ProxyBridge 4.4.0` 安装包，解压后双击 `1-安装并启动.bat` 即可使用）。
+> **开箱即用安装包下载**：请直接前往右侧 **Releases** 页面下载 [Releases 最新版](https://github.com/3090568928-hub/PerAppProxy/releases/latest) 中的 `PerAppProxy-v2.4.0-Windows-x64.zip`（已内置免安装 Python 3.12、`sing-box 1.14.3`、`wintun.dll`、开源分流规则集 `.srs` 与 `ProxyBridge 4.4.0` 安装包，解压后双击 `1-安装并启动.bat` 即可使用）。
 
 **PerAppProxy** 是一款轻量、安全、零私人数据的 Windows 10/11 (64位) **四模式互斥分流代理工具**：
 
@@ -11,16 +11,21 @@
 
 ---
 
-## 一、v2.3.1 升级亮点（Web 控制台精修 + 离线智能分流校验）
+## 一、v2.4.0 升级亮点（Hysteria2 + CLI/托盘精修 + 可选局域网网关）
 
-- **Web 控制台「原风格精修版」UI**：
-  - 保留温润深岩蓝灰 `#151923` 配色体系（兼容浅色主题）。
-  - 单行清爽顶栏 + 独立四模式切换条（`.mode-deck`），彻底修复窄屏/小窗顶栏折行。
-  - 双行实时速率（`↓` / `↑`）+ 20 点 SVG 迷你实时速率曲线（`spark-svg`），彻底修复速率截断。
-  - 节点延迟徽章新增 3 格信号条（`sig-bars`），并完整保留便携版「管理节点」弹窗、空节点 `unconfigured` 引导与多协议标识。
-- **离线 `geosite-cn` / `geoip-cn` 智能分流校验增强**：
-  - 内置零外网下载的 `config\rules\{geosite-cn,geoip-cn,geosite-google,geosite-gfw}.srs` 二进制规则集，完整兼容四模式互斥切换与便携多协议 `config\nodes.txt` + `config\routing.json`。
-  - 扩展离线单测覆盖 `perapp` / `tun` 规则顺序、缺 `.srs` 优雅降级、UI 精修版与便携节点管理兼容性。
+- **Hysteria2 全四模式支持**：
+  - 原生解析 `hysteria2://` / `hy2://` 分享链接（含 Base64 订阅列表）与 v2rayN `ConfigType=7` 节点库记录。
+  - 完整支持 SNI、ALPN、`insecure`、Salamander 混淆（`obfs=salamander`）与端口跳跃（`mport` / `server_ports`），通过 `perapp` / `tun` / `game` / `pure` 四模式 `sing-box check` 与 `Test-TunConfig` 白名单校验。
+  - `ui_server.py` 节点卡片匹配按 `(server, port, protocol)` 优先定位，避免同主机同端口多协议节点碰撞。
+- **底层 ProxyBridge 无窗口 CLI 化与托盘/图标精简**：
+  - 控制器、安装器、卸载器与 `tun-lib.ps1` 统一兼容检测与停止 `ProxyBridge_CLI.exe` 及 `ProxyBridge.exe`，`ui_server.py` 同步识别两种进程名。
+  - 移除 `HKCU\...\Run` 下的独立 `ProxyBridge` 启动项并将 `StartWithWindows` 设为 `false`，由守护控制器统一托管；新增 `Hide-PbTrayIcon` 自动收起重复 ProxyBridge 托盘图标，托盘菜单精简清爽。
+  - 合入 5 枚自定义蓝绿盾牌图标（`tray-running.ico` / `tray-off.ico` / `tray-error.ico` / `perapp-proxy.ico` / `proxybridge.ico`，加载失败时自动回退系统图标），并修复冷拉看门狗（`kill_stray` / `start_gui` / `restart_gui`）后未及时刷新 `state\mode.json` 的问题。
+- **可选局域网智能分流网关（默认关闭，安全回环）**：
+  - `config\routing.json` 新增 `"allow_lan": false`（默认严格绑定 `127.0.0.1:18080`；Clash API 在任何模式下均固定仅绑定 `127.0.0.1:9090`，且 `tun` 模式下混合入站也强制回环）。
+  - 仅在受信任内网按需使用时，可手动将 `allow_lan` 设为 `true`（仅在 `perapp` / `game` / `pure` 生效），配合 Windows 防火墙仅放行内网网段（例如 `192.168.x.0/24`）访问 `18080` 端口；局域网设备将 HTTP/SOCKS5 代理指向本机内网地址（示例 `192.0.2.10:18080`）即可复用本地离线 `geosite-cn` / `geoip-cn` 智能分流。
+- **保留 v2.3.1 精修体验**：
+  - 温润深岩蓝灰 `#151923` 原风格精修版控制台（防折行单行顶栏 + `.mode-deck` + 双行实时速率 + SVG 曲线 + 3 格信号条）与离线 `.srs` 智能分流规则集。
 
 ---
 
@@ -61,7 +66,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\app\set-mode.ps1 -Mode per
    - `PerAppTun` 同时接管 IPv4（`198.18.0.1/30`）与 IPv6（`fdfe:dcba:9876::1/126`）路由，防止双栈 IPv6 或系统 SMHNR 绕过分流。
    - 分流 DNS 强制 `strategy: ipv4_only` 并显式拒绝 `AAAA` 查询，禁止 `local` DNS 回环。
    - 路由首部同时劫持 `protocol: dns` 与目标端口 `53`，在局域网/私网直连豁免后拒绝公网 IPv6 流量，引导应用回退至受控 IPv4 分流。
-   - `Test-TunConfig` 白名单扩展支持 `vless` / `trojan` / `vmess` / `shadowsocks` 四协议出站，同时严格拦截非法出站与越界路径键。
+   - `Test-TunConfig` 白名单扩展支持 `vless` / `trojan` / `vmess` / `shadowsocks` / `hysteria2` 五协议出站，同时严格拦截非法出站与越界路径键。
 5. **保留 v2.2.1 便携版修复**
    - 完整保留 `ui_server.py` 双层单实例防误判修复（`/api/health` 校验 `app == "PerAppProxyUI"` 且 `pid` 匹配 + 排除 `CabinetWClass`/`ExploreWClass` + 精确匹配窗口标题 + `logs/ui-error.log` 异常落盘）。
 
@@ -78,12 +83,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\app\set-mode.ps1 -Mode per
 2. 弹出 Windows 管理员权限提示（UAC）时点 **「是」**（安装 `ProxyBridge 4.4.0` 驱动、部署四模式提权助手到 `%ProgramFiles%\PerAppProxy`、固化 `%ProgramData%\PerAppProxy` NTFS 权限并注册按需任务 `\PerAppProxy-Tun`；**日常切换模式零 UAC 弹窗**）。
 3. 等待约 5–10 秒，自动创建桌面快捷方式 **「PerAppProxy 控制台」** 与 **「ProxyBridge 分应用规则」**，注册开机静默自启，并自动弹出控制台。
 
-> **老版本（v2.2.0 / v2.2.1）升级提示**：解压覆盖到原目录后，请双击运行一次 **`1-安装并启动.bat`** 以完成 v2.3.0 提权助手、规则集与 ProgramData 安全权限部署；你原有的 `config\nodes.txt`、`config\routing.json` 和分应用开关会自动保留。
+> **老版本（v2.2.x / v2.3.x）升级提示**：解压覆盖到原目录后，请双击运行一次 **`1-安装并启动.bat`** 以完成最新提权助手、自定义图标、规则集与启动项清理（移除重复 `ProxyBridge` 自启项）；你原有的 `config\nodes.txt`、`config\routing.json` 和分应用开关会自动保留。
 
 ### 第 3 步：导入你自己的节点
 1. 点击控制台右上角绿色按钮 **「管理节点」**（首次使用直接点页面中间「立即粘贴 / 导入节点」）。
 2. 选择任意方式（可同时使用）：
-   - **方式 A（推荐）**：粘贴你自己的分享链接（一行一条），支持 `vless://`（Reality / TLS / TCP / WS / gRPC / HTTPUpgrade）、`trojan://`、`vmess://`、`ss://`，或直接粘贴 Base64 订阅列表。
+   - **方式 A（推荐）**：粘贴你自己的分享链接（一行一条），支持 `vless://`（Reality / TLS / TCP / WS / gRPC / HTTPUpgrade）、`trojan://`、`vmess://`、`ss://`、`hysteria2://` / `hy2://`，或直接粘贴 Base64 订阅列表。
    - **方式 B（可选）**：如果你本机已有 v2rayN，在「v2rayN 安装目录」填入对应路径（目录内含 `guiConfigs\guiNDB.db`），只读同步节点。
 3. 点击 **「保存并启动内核」**，随后点顶部 **「双线体检」** 确认代理与直连均正常。
 

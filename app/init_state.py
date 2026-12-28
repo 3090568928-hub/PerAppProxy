@@ -20,7 +20,7 @@ os.makedirs(config_dir, exist_ok=True)
 if not os.path.exists(nodes_txt_path):
     with open(nodes_txt_path, "w", encoding="utf-8", newline="\n") as nf:
         nf.write(
-            "# 在下方粘贴你自己的代理节点分享链接（一行一条，支持 vless://  trojan://  vmess://  ss://）\n"
+            "# 在下方粘贴你自己的代理节点分享链接（一行一条，支持 vless://  trojan://  vmess://  ss://  hysteria2://  hy2://）\n"
             "# 也支持直接粘贴 Base64 编码的节点订阅内容；以 # 开头的行为注释，会被自动忽略。\n"
             "# 你也可以直接打开桌面「PerAppProxy 控制台」→ 点击「管理节点」在网页界面里粘贴保存。\n\n"
         )
@@ -33,6 +33,7 @@ state = {
     "v2rayN_dir": "",
     "local_port": 18080,
     "clash_port": 9090,
+    "allow_lan": False,
 }
 
 if os.path.exists(state_path):
@@ -53,6 +54,8 @@ if os.path.exists(state_path):
                 state["local_port"] = int(old["local_port"])
             if old.get("clash_port"):
                 state["clash_port"] = int(old["clash_port"])
+            if "allow_lan" in old:
+                state["allow_lan"] = bool(old["allow_lan"])
     except Exception:
         pass
 

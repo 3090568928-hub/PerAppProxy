@@ -1,4 +1,4 @@
-﻿# Non-elevated user setup for PerAppProxy v2.3.1:
+﻿# Non-elevated user setup for PerAppProxy v2.4.0:
 # init config, write ProxyBridge profile, startup entries, shortcuts, start controller.
 param(
     [switch]$HotReload,
@@ -63,7 +63,7 @@ try {
 
     # v2.3: in TUN and pure mode ProxyBridge GUI is intentionally stopped, so
     # HotReload must NOT tear down TUN / zero-driver pure state.
-    if ($HotReload -and (Test-ControllerRunning) -and (($curMode -eq 'tun') -or ($curMode -eq 'pure') -or (Get-Process -Name 'ProxyBridge' -ErrorAction SilentlyContinue))) {
+    if ($HotReload -and (Test-ControllerRunning) -and (($curMode -eq 'tun') -or ($curMode -eq 'pure') -or (Get-Process -Name @('ProxyBridge_CLI', 'ProxyBridge') -ErrorAction SilentlyContinue))) {
         & $py -B (Join-Path $root 'app\setup_profile.py') --mode $curMode --root $root | Out-Null
         if ($LASTEXITCODE -ne 0) { throw '写入 ProxyBridge 配置失败' }
 
@@ -125,8 +125,8 @@ try {
     & schtasks.exe /Create /TN $taskName /TR $taskCmd /SC ONCE /ST 23:59 /IT /F | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "注册计划任务 $taskName 失败 (exit=$LASTEXITCODE)" }
 
-    # 5. Stop previous controller / sing-box / ProxyBridge GUI cleanly.
-    Get-Process ProxyBridge -ErrorAction SilentlyContinue | ForEach-Object { try { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue } catch { } }
+    # 5. Stop previous controller / sing-box / ProxyBridge client cleanly.
+    Get-Process -Name @('ProxyBridge_CLI', 'ProxyBridge') -ErrorAction SilentlyContinue | ForEach-Object { try { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue } catch { } }
     $pidPath = Join-Path $state 'controller.pid'
     if (Test-Path -LiteralPath $pidPath) {
         try {
@@ -143,23 +143,26 @@ try {
         ForEach-Object { try { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } catch { } }
     Start-Sleep -Milliseconds 600
 
-    # 6. Register HKCU startup entries.
+    # 6. Register HKCU startup entries (controller owns ProxyBridge lifecycle to avoid duplicate tray icons).
     $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
     if (-not (Test-Path -LiteralPath $runKey)) { [void](New-Item -Path $runKey -Force) }
-    Set-ItemProperty -Path $runKey -Name 'ProxyBridge' -Value ('"' + $pbExe + '" --minimized')
+    Remove-ItemProperty -Path $runKey -Name 'ProxyBridge' -ErrorAction SilentlyContinue
     Set-ItemProperty -Path $runKey -Name 'PerAppCore' -Value ('"' + $wscript + '" //nologo "' + (Join-Path $root 'app\run-hidden.vbs') + '"')
     Remove-ItemProperty -Path $runKey -Name 'PerAppProxy' -ErrorAction SilentlyContinue
 
-    # 7. Create Desktop shortcuts.
+    # 7. Create Desktop shortcuts (use custom shield icons when available).
     $ws = New-Object -ComObject WScript.Shell
     $desktop = [Environment]::GetFolderPath('Desktop')
+
+    $uiIco = Join-Path $root 'app\ui\perapp-proxy.ico'
+    $pbIco = Join-Path $root 'app\ui\proxybridge.ico'
 
     $lnkUi = Join-Path $desktop 'PerAppProxy 控制台.lnk'
     $scUi = $ws.CreateShortcut($lnkUi)
     $scUi.TargetPath = $wscript
     $scUi.Arguments = '//nologo "' + (Join-Path $root 'app\open-ui.vbs') + '"'
     $scUi.WorkingDirectory = $root
-    $scUi.IconLocation = (Join-Path $env:SystemRoot 'System32\imageres.dll') + ',77'
+    $scUi.IconLocation = if (Test-Path -LiteralPath $uiIco) { "$uiIco,0" } else { (Join-Path $env:SystemRoot 'System32\imageres.dll') + ',77' }
     $scUi.Description = '打开 PerAppProxy 控制台（四模式切换、管理节点、开关程序代理、测速与日志）'
     $scUi.Save()
 
@@ -168,7 +171,7 @@ try {
     $scRules.TargetPath = $wscript
     $scRules.Arguments = '//nologo "' + (Join-Path $root 'app\open-rules.vbs') + '"'
     $scRules.WorkingDirectory = $root
-    $scRules.IconLocation = (Join-Path $env:SystemRoot 'System32\imageres.dll') + ',78'
+    $scRules.IconLocation = if (Test-Path -LiteralPath $pbIco) { "$pbIco,0" } else { (Join-Path $env:SystemRoot 'System32\imageres.dll') + ',78' }
     $scRules.Description = '打开 ProxyBridge 底层规则窗口与连接日志'
     $scRules.Save()
 
@@ -195,9 +198,9 @@ try {
         $pbDeadline = (Get-Date).AddSeconds(15)
         do {
             Start-Sleep -Milliseconds 500
-            $pbProc = Get-Process -Name 'ProxyBridge' -ErrorAction SilentlyContinue
+            $pbProc = Get-Process -Name @('ProxyBridge_CLI', 'ProxyBridge') -ErrorAction SilentlyContinue
         } while ((Get-Date) -lt $pbDeadline -and (-not $pbProc))
-        if (-not $pbProc) { throw 'ProxyBridge GUI 未由控制器拉起' }
+        if (-not $pbProc) { throw 'ProxyBridge 客户端未由控制器拉起' }
     }
 
     if ($OpenUI -or $st.state -eq 'unconfigured') {

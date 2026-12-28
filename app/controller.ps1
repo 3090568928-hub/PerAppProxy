@@ -31,6 +31,9 @@ $script:GenScript = Join-Path $script:AppRoot 'app\gen_config.py'
 $script:SetupProfileScript = Join-Path $script:AppRoot 'app\setup_profile.py'
 $script:OpenUiVbs = Join-Path $script:AppRoot 'app\open-ui.vbs'
 $script:ProxyBridgeExe = Join-Path $env:ProgramFiles 'ProxyBridge\ProxyBridge.exe'
+$script:ProxyBridgeCliExe = Join-Path $env:ProgramFiles 'ProxyBridge\ProxyBridge_CLI.exe'
+$script:PbProfilePath = Join-Path $env:APPDATA 'ProxyBridge\profiles\PerApp.pbprofile'
+$script:PbProcessNames = @('ProxyBridge_CLI', 'ProxyBridge')
 $script:TunPidPath = Join-Path $script:TunHome 'run\tun-core.pid'
 $script:TunSingBox = Join-Path $env:ProgramFiles 'PerAppProxy\sing-box.exe'
 $script:TunTask = '\PerAppProxy-Tun'
@@ -195,9 +198,17 @@ function Get-PbServiceStartType {
     return ''
 }
 
+function Get-PbClientProcess {
+    return @(Get-Process -Name $script:PbProcessNames -ErrorAction SilentlyContinue)
+}
+
+function Test-PbClientRunning {
+    return ((Get-PbClientProcess).Count -gt 0)
+}
+
 function Save-ModeState {
     try {
-        $pbRunning = [bool](Get-Process -Name 'ProxyBridge' -ErrorAction SilentlyContinue)
+        $pbRunning = Test-PbClientRunning
         $pbSvc = Get-PbServiceState
         $tunAd = Test-TunAdapter
         $script:ModeCtx.tun_adapter = $tunAd
@@ -340,6 +351,38 @@ function Show-TrayInfo {
     }
 }
 
+function Get-TrayIcon {
+    param([ValidateSet('running', 'off', 'error')][string]$Kind = 'off')
+    if ($null -eq $script:TrayIcons) { $script:TrayIcons = @{} }
+    if ($script:TrayIcons.ContainsKey($Kind) -and $null -ne $script:TrayIcons[$Kind]) {
+        return $script:TrayIcons[$Kind]
+    }
+    $icoFile = Join-Path $script:AppRoot ("app\ui\tray-$Kind.ico")
+    if (Test-Path -LiteralPath $icoFile) {
+        try {
+            $loaded = New-Object System.Drawing.Icon($icoFile)
+            $script:TrayIcons[$Kind] = $loaded
+            return $loaded
+        } catch {
+            Write-Log ("Get-TrayIcon($Kind) load failed: " + $_.Exception.Message)
+        }
+    }
+    switch ($Kind) {
+        'running' { return [System.Drawing.SystemIcons]::Shield }
+        'error'   { return [System.Drawing.SystemIcons]::Error }
+        default   { return [System.Drawing.SystemIcons]::Application }
+    }
+}
+
+function Dispose-TrayIcons {
+    if ($null -ne $script:TrayIcons) {
+        foreach ($ic in @($script:TrayIcons.Values)) {
+            try { if ($null -ne $ic) { $ic.Dispose() } } catch { }
+        }
+        $script:TrayIcons = @{}
+    }
+}
+
 function Update-Tray {
     if ($null -eq $script:Notify) { return }
     try {
@@ -347,25 +390,26 @@ function Update-Tray {
         $modeLabel = Get-ModeLabel -Mode $curMode
         if (-not $script:Routing.enabled) {
             $text = "[$modeLabel] PerAppProxy：已关闭"
-            $icon = [System.Drawing.SystemIcons]::Application
+            $iconKind = 'off'
         } elseif ($script:Status.state -eq 'running') {
             $text = "[$modeLabel] 运行中 127.0.0.1:$($script:Routing.local_port)"
-            $icon = [System.Drawing.SystemIcons]::Shield
+            $iconKind = 'running'
         } elseif ($script:Status.state -eq 'unconfigured') {
             $text = "[$modeLabel] 待添加节点（双击打开面板）"
-            $icon = [System.Drawing.SystemIcons]::Application
+            $iconKind = 'off'
         } elseif ($script:Status.state -eq 'error') {
             $text = "[$modeLabel] PerAppProxy：错误"
-            $icon = [System.Drawing.SystemIcons]::Error
+            $iconKind = 'error'
         } else {
             $text = "[$modeLabel] 正在切换/启动…"
-            $icon = [System.Drawing.SystemIcons]::Application
+            $iconKind = 'off'
         }
         if ($text.Length -gt 60) { $text = $text.Substring(0, 60) }
-        if ($script:lastTrayText -ne $text) {
+        $trayKey = "$text|$iconKind"
+        if ($script:lastTrayText -ne $trayKey) {
             $script:Notify.Text = $text
-            $script:Notify.Icon = $icon
-            $script:lastTrayText = $text
+            $script:Notify.Icon = Get-TrayIcon -Kind $iconKind
+            $script:lastTrayText = $trayKey
         }
         if ($script:menuEnable) { $script:menuEnable.Checked = [bool]$script:Routing.enabled }
         if ($script:menuModeItems) {
@@ -527,9 +571,60 @@ function Invoke-TunHelper {
 
 # ---------------------------------------------------------------- core & ProxyBridge ops
 
+function Hide-PbTrayIcon {
+    try {
+        if (-not ('PbTrayHider' -as [type])) {
+            Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class PbTrayHider {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct NOTIFYICONDATA {
+        public uint cbSize;
+        public IntPtr hWnd;
+        public uint uID;
+        public uint uFlags;
+        public uint uCallbackMessage;
+        public IntPtr hIcon;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string szTip;
+        public uint dwState;
+        public uint dwStateMask;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string szInfo;
+        public uint uVersion;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string szInfoTitle;
+        public uint dwInfoFlags;
+        public Guid guidItem;
+        public IntPtr hBalloonIcon;
+    }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool Shell_NotifyIconW(uint dwMessage, ref NOTIFYICONDATA lpData);
+
+    public static bool DeleteIcon(uint uid) {
+        IntPtr h = FindWindow("ProxyBridgeNativeMainWnd", null);
+        if (h == IntPtr.Zero) return false;
+        var nid = new NOTIFYICONDATA {
+            cbSize = (uint)Marshal.SizeOf(typeof(NOTIFYICONDATA)),
+            hWnd = h,
+            uID = uid,
+            uFlags = 0
+        };
+        return Shell_NotifyIconW(2, ref nid);
+    }
+}
+"@
+        }
+        return [PbTrayHider]::DeleteIcon(1)
+    } catch {
+        return $false
+    }
+}
+
 function Stop-PbGui {
     try {
-        Get-Process -Name 'ProxyBridge' -ErrorAction SilentlyContinue |
+        [void](Hide-PbTrayIcon)
+        Get-Process -Name $script:PbProcessNames -ErrorAction SilentlyContinue |
             ForEach-Object { try { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue } catch { } }
     } catch { }
     Start-Sleep -Milliseconds 300
@@ -540,6 +635,11 @@ function Start-PbGui {
         try {
             Start-Process -FilePath $script:ProxyBridgeExe -ArgumentList '--minimized' -WindowStyle Hidden
             $script:pbGraceUntil = (Get-Date).AddSeconds(20)
+            $deadline = (Get-Date).AddSeconds(3)
+            while ((Get-Date) -lt $deadline) {
+                Start-Sleep -Milliseconds 150
+                if (Hide-PbTrayIcon) { break }
+            }
             return $true
         } catch {
             Write-Log ('Start-PbGui failed: ' + $_.Exception.Message)
@@ -649,7 +749,7 @@ function Get-ModeOps {
         VerifyPb       = {
             $deadline = (Get-Date).AddSeconds(6)
             while ((Get-Date) -lt $deadline) {
-                $pb = Get-Process -Name 'ProxyBridge' -ErrorAction SilentlyContinue
+                $pb = Test-PbClientRunning
                 $svc = Get-Process -Name 'ProxyBridgeSvc' -ErrorAction SilentlyContinue
                 if ($pb -and $svc) { return $true }
                 Start-Sleep -Milliseconds 250
@@ -674,7 +774,7 @@ function Get-ModeOps {
         }
         VerifyPure     = {
             $adapter = Test-TunAdapter
-            $pbGui = [bool](Get-Process -Name 'ProxyBridge' -ErrorAction SilentlyContinue)
+            $pbGui = Test-PbClientRunning
             $pbSvc = Get-PbServiceState
             $pbStart = Get-PbServiceStartType
             $script:ModeCtx.tun_adapter = $adapter
@@ -698,7 +798,7 @@ function Get-ModeOps {
                 TunCoreRunning  = $tRunning
                 PbSvcStatus     = Get-PbServiceState
                 PbSvcStartType  = Get-PbServiceStartType
-                PbGuiRunning    = [bool](Get-Process -Name 'ProxyBridge' -ErrorAction SilentlyContinue)
+                PbGuiRunning    = Test-PbClientRunning
                 TunAdapter      = Test-TunAdapter
                 PbProfileMode   = [string]$script:ModeCtx.mode
             }
@@ -940,7 +1040,7 @@ public static class PBWin {
 
 function Initialize-Tray {
     $script:Notify = New-Object System.Windows.Forms.NotifyIcon
-    $script:Notify.Icon = [System.Drawing.SystemIcons]::Application
+    $script:Notify.Icon = Get-TrayIcon -Kind 'off'
     $script:Notify.Text = 'PerAppProxy'
     $script:Notify.Visible = $true
 
@@ -948,10 +1048,6 @@ function Initialize-Tray {
     $miOpen = New-Object System.Windows.Forms.ToolStripMenuItem('打开控制面板')
     $miOpen.Add_Click({ Open-ModernPanel })
     [void]$script:menu.Items.Add($miOpen)
-
-    $miRules = New-Object System.Windows.Forms.ToolStripMenuItem('打开分应用规则（ProxyBridge）')
-    $miRules.Add_Click({ Open-ProxyBridge })
-    [void]$script:menu.Items.Add($miRules)
 
     $miMode = New-Object System.Windows.Forms.ToolStripMenuItem('模式')
     $script:menuModeItems = @{}
@@ -1360,7 +1456,7 @@ try {
             $curWMode = [string]$script:ModeCtx.mode
             if ($now -ge $script:lastPbCheck -and ([bool]$script:Routing.enabled -or $curWMode -eq 'tun' -or $curWMode -eq 'pure')) {
                 $script:lastPbCheck = $now.AddSeconds(15)
-                $pbProcs = @(Get-Process -Name 'ProxyBridge' -ErrorAction SilentlyContinue)
+                $pbProcs = @(Get-PbClientProcess)
                 $pbGuiRunning = ($pbProcs.Count -gt 0)
                 $relayOk = $false
                 if ($pbGuiRunning) {
@@ -1372,17 +1468,22 @@ try {
                 }
                 $pbAct = Get-PbWatchdogAction -Mode $curWMode -PbExeExists (Test-Path -LiteralPath $script:ProxyBridgeExe) -PbGuiRunning $pbGuiRunning -RelayOk $relayOk -GraceOk ($now -ge $script:pbGraceUntil) -RestartAllowed ($now -ge $script:lastPbRestart)
                 if ($pbAct -eq 'kill_stray') {
-                    Write-Log ("mode=$curWMode : killing stray ProxyBridge GUI")
+                    Write-Log ("mode=$curWMode : killing stray ProxyBridge client")
                     Stop-PbGui
+                    Save-ModeState
                 } elseif ($pbAct -eq 'start_gui' -and [bool]$script:Routing.enabled) {
-                    Write-Log 'ProxyBridge GUI not running, starting minimized'
+                    Write-Log 'ProxyBridge client not running, starting hidden'
                     [void](Start-PbGui)
+                    Save-ModeState
                 } elseif ($pbAct -eq 'restart_gui' -and [bool]$script:Routing.enabled) {
-                    Write-Log 'ProxyBridge relay port 34010 not listening, restarting GUI'
+                    Write-Log 'ProxyBridge relay port 34010 not listening, restarting client'
                     Stop-PbGui
                     $script:lastPbRestart = $now.AddSeconds(45)
                     Start-Sleep -Milliseconds 200
                     [void](Start-PbGui)
+                    Save-ModeState
+                } elseif ($pbGuiRunning -and ($curWMode -eq 'perapp' -or $curWMode -eq 'game')) {
+                    [void](Hide-PbTrayIcon)
                 }
 
                 # pure mode extra guard: ProxyBridgeSvc must stay Manual + Stopped. If something
@@ -1393,7 +1494,7 @@ try {
                         TunCoreRunning  = ((Test-TunAdapter) -and ((Get-TunCorePid) -gt 0))
                         PbSvcStatus     = (Get-PbServiceState)
                         PbSvcStartType  = (Get-PbServiceStartType)
-                        PbGuiRunning    = [bool](Get-Process -Name 'ProxyBridge' -ErrorAction SilentlyContinue)
+                        PbGuiRunning    = Test-PbClientRunning
                         TunAdapter      = (Test-TunAdapter)
                         PbProfileMode   = 'pure'
                     }
@@ -1442,5 +1543,7 @@ try {
     try { if ($script:Notify) { $script:Notify.Visible = $false } } catch { }
     try { Remove-Item -LiteralPath $script:ControllerPidPath -Force -ErrorAction SilentlyContinue } catch { }
 } finally {
+    try { if ($script:Notify) { $script:Notify.Visible = $false; $script:Notify.Dispose() } } catch { }
+    try { Dispose-TrayIcons } catch { }
     try { if ($mutex) { $mutex.ReleaseMutex() } } catch { }
 }

@@ -920,6 +920,17 @@ Run-Case 'tunconfig_allows_trojan_vmess_shadowsocks' {
     $v = Test-TunConfig -Config $c -TunHome $script:TunCfgHome
     Assert-True $v.Ok ('expected multi-proto ok, errors=' + (@($v.Errors) -join '; '))
 }
+Run-Case 'tunconfig_allows_hysteria2' {
+    $c = New-ValidTunCfg $script:TunCfgHome
+    $c['outbounds'] = @(
+        [ordered]@{ type = 'selector'; tag = 'proxy'; outbounds = @('n1', 'n2') },
+        [ordered]@{ type = 'vless'; tag = 'n1'; server = '203.0.113.10'; server_port = 443 },
+        [ordered]@{ type = 'hysteria2'; tag = 'n2'; server = '203.0.113.15'; server_port = 443; password = 'dummy'; tls = [ordered]@{ enabled = $true; server_name = 'example.com' } },
+        [ordered]@{ type = 'direct'; tag = 'direct' }
+    )
+    $v = Test-TunConfig -Config $c -TunHome $script:TunCfgHome
+    Assert-True $v.Ok ('expected hysteria2 ok, errors=' + (@($v.Errors) -join '; '))
+}
 Run-Case 'tunconfig_rejects_disallowed_outbound_type' {
     $c = New-ValidTunCfg $script:TunCfgHome
     $c['outbounds'] = @(

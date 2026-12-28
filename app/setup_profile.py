@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Manage per-app rules (config/app-rules.json) and write ProxyBridge profile (v2.3.1)."""
+"""Manage per-app rules (config/app-rules.json) and write ProxyBridge profile (v2.4.0)."""
 import argparse
 import json
 import os
@@ -507,7 +507,7 @@ def write_proxybridge_profile(mode=None, root=None):
             settings = {}
     settings["ActiveProfileName"] = profile_name
     settings.setdefault("CheckForUpdatesOnStartup", False)
-    settings["StartWithWindows"] = True
+    settings["StartWithWindows"] = False
     settings.setdefault("LastUpdateCheck", "0001-01-01T00:00:00")
     with open(settings_path, "w", encoding="utf-8", newline="\n") as f:
         json.dump(settings, f, ensure_ascii=False, indent=2)

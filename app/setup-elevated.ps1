@@ -1,4 +1,4 @@
-﻿# Elevated setup for PerAppProxy v2.3.1:
+﻿# Elevated setup for PerAppProxy v2.4.0:
 # - Installs/verifies ProxyBridge 4.4.0 (without disrupting running controller or PerAppTun)
 # - Deploys fixed elevated helper & sing-box binary to %ProgramFiles%\PerAppProxy
 # - Creates admin-protected %ProgramData%\PerAppProxy with strict ACLs and install.json

@@ -385,7 +385,7 @@ function Test-TunConfig {
     }
 
     # 5. outbounds allowed types
-    $allowedOutTypes = @('selector', 'urltest', 'vless', 'trojan', 'vmess', 'shadowsocks', 'direct')
+    $allowedOutTypes = @('selector', 'urltest', 'vless', 'trojan', 'vmess', 'shadowsocks', 'hysteria2', 'direct')
     $outbounds = @(Get-ObjProp -Obj $cfgObj -Name 'outbounds')
     if ($outbounds.Count -eq 0) {
         $errors.Add('outbounds must not be empty')
@@ -520,7 +520,7 @@ function Stop-UserCore {
 function Stop-ProxyBridgeLayer {
     param([int]$WaitSec = 8)
     try {
-        Get-Process -Name 'ProxyBridge' -ErrorAction SilentlyContinue |
+        Get-Process -Name @('ProxyBridge_CLI', 'ProxyBridge') -ErrorAction SilentlyContinue |
             ForEach-Object { try { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue } catch { } }
     } catch { }
 
@@ -543,7 +543,7 @@ function Stop-ProxyBridgeLayer {
 
     $deadline = (Get-Date).AddSeconds($WaitSec)
     while ((Get-Date) -lt $deadline) {
-        $pbProcs = @(Get-Process -Name 'ProxyBridge' -ErrorAction SilentlyContinue)
+        $pbProcs = @(Get-Process -Name @('ProxyBridge_CLI', 'ProxyBridge') -ErrorAction SilentlyContinue)
         foreach ($pp in $pbProcs) {
             try { Stop-Process -Id $pp.Id -Force -ErrorAction SilentlyContinue } catch { }
         }
@@ -553,7 +553,7 @@ function Stop-ProxyBridgeLayer {
         }
         Start-Sleep -Milliseconds 250
     }
-    return [PSCustomObject]@{ Ok = $false; Error = 'ProxyBridgeSvc did not reach Stopped or ProxyBridge.exe still running within timeout' }
+    return [PSCustomObject]@{ Ok = $false; Error = 'ProxyBridgeSvc did not reach Stopped or ProxyBridge process still running within timeout' }
 }
 
 function Restore-ProxyBridge {

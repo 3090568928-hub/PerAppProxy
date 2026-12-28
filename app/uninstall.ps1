@@ -1,4 +1,4 @@
-﻿# Elevated uninstall for PerAppProxy v2.3.1 + TUN helper + ProxyBridge integration.
+﻿# Elevated uninstall for PerAppProxy v2.4.0 + TUN helper + ProxyBridge integration.
 $ErrorActionPreference = 'SilentlyContinue'
 $root = Split-Path -Parent $PSScriptRoot
 $state = Join-Path $root 'state'
@@ -68,7 +68,7 @@ try {
     }
 
     Write-Host '[5/6] 正在卸载 ProxyBridge（移除服务与 WinDivert 驱动）...' -ForegroundColor Cyan
-    Get-Process ProxyBridge -ErrorAction SilentlyContinue | ForEach-Object { try { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue } catch { } }
+    Get-Process -Name @('ProxyBridge_CLI', 'ProxyBridge') -ErrorAction SilentlyContinue | ForEach-Object { try { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue } catch { } }
     Start-Sleep -Milliseconds 800
     $uninst = Join-Path $env:ProgramFiles 'ProxyBridge\uninst.exe'
     if (Test-Path -LiteralPath $uninst) {
