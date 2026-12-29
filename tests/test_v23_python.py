@@ -193,6 +193,7 @@ class TestGenConfigTunIPv6Hardening(unittest.TestCase):
         self.assertIsNotNone(private_idx)
         self.assertGreater(ipv6_reject_idx, private_idx, "LAN/private direct must stay before IPv6 reject")
 
+    @unittest.skipUnless(os.path.exists(SINGBOX_EXE), "optional sing-box.exe binary not present in git source tree")
     def test_tun_config_passes_singbox_check(self):
         cfg_path = os.path.join(self.tmp, "sing-box.tun.json")
         with open(cfg_path, "w", encoding="utf-8") as f:
