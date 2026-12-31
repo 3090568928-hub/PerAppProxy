@@ -30,6 +30,7 @@ Usage:
 import argparse
 import base64
 import hashlib
+import ipaddress
 import json
 import os
 import sqlite3
@@ -55,7 +56,7 @@ DIRECT_DOMAIN_SUFFIX = [
 PROXY_DOMAIN_SUFFIX = [
     "google.com", "googleapis.com", "gstatic.com", "github.com",
     "githubusercontent.com", "githubassets.com", "anthropic.com",
-    "claude.ai", "openai.com", "chatgpt.com",
+    "claude.ai", "openai.com", "chatgpt.com", "orca.dev", "onorca.dev",
 ]
 
 LAN_EXCLUDE_CIDRS = [
@@ -69,6 +70,9 @@ LAN_EXCLUDE_CIDRS = [
     "fc00::/7",
     "fe80::/10",
 ]
+
+RFC1918_NETS = tuple(ipaddress.IPv4Network(c) for c in LAN_EXCLUDE_CIDRS[1:4])
+RESERVED_LAN_PROXY_PORTS = (9090, 18099)
 
 ANTICHEAT_PATH_REGEX = [r"(?i)\\(BattlEye|EasyAntiCheat|AntiCheatExpert)\\"]
 RULE_SET_FILES = (
@@ -714,7 +718,42 @@ def build_dns(mode="perapp", direct_procs=None, present_rule_sets=None):
     }
 
 
-def build_inbounds(mode="perapp", port=18080, strict_route=True, allow_lan=False):
+def _validate_lan_proxy(routing, local_port):
+    """Validate optional LAN mixed proxy inbound (strict RFC1918 IPv4, non-conflicting port)."""
+    if not isinstance(routing, dict) or not bool(routing.get("lan_proxy_enabled", False)):
+        return None
+    raw_ip = routing.get("lan_proxy_listen")
+    if not isinstance(raw_ip, str) or not raw_ip.strip():
+        raise ValueError("lan_proxy_listen 必须是明确的 RFC1918 私网 IPv4 地址")
+    ip_str = raw_ip.strip()
+    try:
+        addr = ipaddress.IPv4Address(ip_str)
+    except ValueError as exc:
+        raise ValueError("lan_proxy_listen 非法 IPv4 地址: " + ip_str) from exc
+    if not any(addr in net for net in RFC1918_NETS):
+        raise ValueError("lan_proxy_listen 必须是 RFC1918 私网 IPv4 地址（禁止 0.0.0.0/回环/公网）: " + str(addr))
+
+    raw_port = routing.get("lan_proxy_port")
+    if raw_port is None or raw_port == "":
+        lan_port = 18088
+    else:
+        if isinstance(raw_port, (bool, float)):
+            raise ValueError("lan_proxy_port 必须是 1024~65535 的整数")
+        try:
+            if isinstance(raw_port, str) and not raw_port.strip().isdigit():
+                raise ValueError("not int")
+            lan_port = int(raw_port)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("lan_proxy_port 必须是 1024~65535 的整数") from exc
+    if lan_port < 1024 or lan_port > 65535:
+        raise ValueError("lan_proxy_port 超出范围 (1024~65535): %d" % lan_port)
+    reserved = {int(local_port), *RESERVED_LAN_PROXY_PORTS}
+    if lan_port in reserved:
+        raise ValueError("lan_proxy_port 与保留端口冲突: %d" % lan_port)
+    return str(addr), lan_port
+
+
+def build_inbounds(mode="perapp", port=18080, strict_route=True, allow_lan=False, lan_proxy=None):
     if mode not in modes.VALID_MODES:
         raise ValueError("Unsupported mode: " + str(mode))
     listen_addr = "0.0.0.0" if (mode != "tun" and allow_lan) else "127.0.0.1"
@@ -725,7 +764,28 @@ def build_inbounds(mode="perapp", port=18080, strict_route=True, allow_lan=False
         "listen_port": int(port),
     }
     if mode != "tun":
-        return [mixed_in]
+        inbounds = [mixed_in]
+        if lan_proxy is not None:
+            if isinstance(lan_proxy, dict):
+                resolved = _validate_lan_proxy(lan_proxy, port)
+            else:
+                resolved = _validate_lan_proxy(
+                    {
+                        "lan_proxy_enabled": True,
+                        "lan_proxy_listen": lan_proxy[0],
+                        "lan_proxy_port": lan_proxy[1],
+                    },
+                    port,
+                )
+            if resolved is not None:
+                lan_ip, lan_port = resolved
+                inbounds.append({
+                    "type": "mixed",
+                    "tag": "lan-mixed-in",
+                    "listen": lan_ip,
+                    "listen_port": lan_port,
+                })
+        return inbounds
     tun_in = {
         "type": "tun",
         "tag": "tun-in",
@@ -832,15 +892,22 @@ def build(routing, root, mode="perapp", tun_home=None, modes_cfg=None):
 
     node_id = routing.get("node_id") or ""
     chosen = next((n for n in nodes if n["id"] == node_id), nodes[0])
-    ordered = [chosen] + [n for n in nodes if n["id"] != chosen["id"]]
 
     selector_mode = bool(routing.get("selector_mode", True))
     auto_failover = bool(routing.get("auto_failover", False))
 
     node_outbounds = []
     node_map = []
-    for idx, n in enumerate(ordered, start=1):
+    chosen_tag = None
+    chosen_idx = 0
+    # Assign stable tags from fixed node order so switching node_id never swaps tags
+    # (prevents state/cache.db from pointing at a different node after reload).
+    for idx, n in enumerate(nodes, start=1):
         tag = "node-%d" % idx
+        is_chosen = (n["id"] == chosen["id"])
+        if is_chosen:
+            chosen_tag = tag
+            chosen_idx = len(node_outbounds)
         ob = dict(n["outbound"])
         ob["tag"] = tag
         node_outbounds.append(ob)
@@ -854,7 +921,7 @@ def build(routing, root, mode="perapp", tun_home=None, modes_cfg=None):
             "port": n["port"],
             "network": n["network"],
             "security": n["security"],
-            "is_default": idx == 1,
+            "is_default": is_chosen,
         })
 
     all_tags = [o["tag"] for o in node_outbounds]
@@ -864,17 +931,22 @@ def build(routing, root, mode="perapp", tun_home=None, modes_cfg=None):
             "tag": "auto-best",
             "outbounds": all_tags,
             "url": "https://www.google.com/generate_204",
-            "interval": "10m",
-            "tolerance": 150,
+            "interval": "1m",
+            "tolerance": 400,
             "idle_timeout": "30m",
-            "interrupt_exist_connections": False,
+            "interrupt_exist_connections": True,
         }
+        primary_tag = chosen_tag or all_tags[0]
+        sel_members = []
+        for candidate in ["auto-best", primary_tag] + all_tags:
+            if candidate not in sel_members:
+                sel_members.append(candidate)
         sel_group = {
             "type": "selector",
             "tag": "proxy",
-            "outbounds": [all_tags[0], "auto-best"] + all_tags[1:],
-            "default": all_tags[0],
-            "interrupt_exist_connections": False,
+            "outbounds": sel_members,
+            "default": "auto-best",
+            "interrupt_exist_connections": True,
         }
         proxy_outbounds = [sel_group, auto_group] + node_outbounds
     elif auto_failover and len(node_outbounds) >= 2:
@@ -883,15 +955,15 @@ def build(routing, root, mode="perapp", tun_home=None, modes_cfg=None):
             "tag": "proxy",
             "outbounds": all_tags,
             "url": "https://www.google.com/generate_204",
-            "interval": "10m",
-            "tolerance": 150,
+            "interval": "1m",
+            "tolerance": 400,
             "idle_timeout": "30m",
-            "interrupt_exist_connections": False,
+            "interrupt_exist_connections": True,
         }] + node_outbounds
     else:
-        node_outbounds[0]["tag"] = "proxy"
-        node_map[0]["tag"] = "proxy"
-        proxy_outbounds = [node_outbounds[0]]
+        node_outbounds[chosen_idx]["tag"] = "proxy"
+        node_map[chosen_idx]["tag"] = "proxy"
+        proxy_outbounds = [node_outbounds[chosen_idx]]
 
     port = int(routing.get("local_port") or 18080)
     clash_port = int(routing.get("clash_port") or 9090)
@@ -918,13 +990,19 @@ def build(routing, root, mode="perapp", tun_home=None, modes_cfg=None):
         direct_procs=direct_procs,
         strict_route=strict_route,
     )
+    experimental = {
+        "clash_api": {
+            "external_controller": external_controller,
+            "access_control_allow_origin": ["http://127.0.0.1", "http://localhost"],
+        }
+    }
+    if mode != "tun":
+        experimental["cache_file"] = {
+            "enabled": True,
+            "path": os.path.join(root, "state", "cache.db"),
+        }
     cfg = {
-        "experimental": {
-            "clash_api": {
-                "external_controller": external_controller,
-                "access_control_allow_origin": ["http://127.0.0.1", "http://localhost"],
-            }
-        },
+        "experimental": experimental,
         "log": {
             "level": "warn",
             "timestamp": True,
@@ -936,6 +1014,7 @@ def build(routing, root, mode="perapp", tun_home=None, modes_cfg=None):
             port=port,
             strict_route=strict_route,
             allow_lan=bool(routing.get("allow_lan", False)),
+            lan_proxy=(routing if mode != "tun" else None),
         ),
         "outbounds": proxy_outbounds + [
             {"type": "direct", "tag": "direct"},

@@ -886,3 +886,393 @@ function Step-GameGuard {
 
     return [PSCustomObject]@{ Action = 'none'; Trigger = ''; Auto = $null; SuggestRestore = '' }
 }
+
+function Resolve-PbLaunchSpec {
+    param(
+        [string]$CliExe = '',
+        [string]$ProfilePath = '',
+        [string]$GuiExe = '',
+        [bool]$IsElevated = $false,
+        [Nullable[bool]]$CliExists = $null,
+        [Nullable[bool]]$ProfileExists = $null,
+        [Nullable[bool]]$GuiExists = $null
+    )
+    $hasCli = if ($null -ne $CliExists) { [bool]$CliExists } else { [bool]($CliExe -and (Test-Path -LiteralPath $CliExe)) }
+    $hasProf = if ($null -ne $ProfileExists) { [bool]$ProfileExists } else { [bool]($ProfilePath -and (Test-Path -LiteralPath $ProfilePath)) }
+    $hasGui = if ($null -ne $GuiExists) { [bool]$GuiExists } else { [bool]($GuiExe -and (Test-Path -LiteralPath $GuiExe)) }
+    if ($IsElevated -and $hasCli -and $hasProf) {
+        return [PSCustomObject]@{
+            Mode         = 'cli'
+            FilePath     = $CliExe
+            ArgumentList = @('--profile', ('"' + $ProfilePath + '"'))
+            HideTray     = $false
+        }
+    }
+    if ($hasGui) {
+        return [PSCustomObject]@{
+            Mode         = 'gui'
+            FilePath     = $GuiExe
+            ArgumentList = @('--minimized')
+            HideTray     = $true
+        }
+    }
+    return [PSCustomObject]@{
+        Mode         = 'none'
+        FilePath     = ''
+        ArgumentList = @()
+        HideTray     = $false
+    }
+}
+
+function New-SelfHealState {
+    param(
+        [int]$ProbeIntervalSec = 30,
+        [int]$FastProbeIntervalSec = 5,
+        [int]$FailThreshold = 3,
+        [int]$GraceSec = 60,
+        [int]$Tier1VerifyCooldownSec = 15,
+        [int]$Tier2FailThreshold = 2,
+        [int]$ReloadCooldownSec = 120,
+        [int]$MaxReloadsPer10m = 3,
+        [int]$BreakerCooldownSec = 600,
+        [int]$StaggerSec = 0,
+        [datetime]$Now = (Get-Date)
+    )
+    $probeInt = [Math]::Max(5, $ProbeIntervalSec)
+    $fastInt = [Math]::Max(2, $FastProbeIntervalSec)
+    $failThr = [Math]::Max(1, $FailThreshold)
+    $grace = [Math]::Max(0, $GraceSec)
+    $t1Cool = [Math]::Max(5, $Tier1VerifyCooldownSec)
+    $t2Thr = [Math]::Max(1, $Tier2FailThreshold)
+    $relCool = [Math]::Max(10, $ReloadCooldownSec)
+    $maxRel = [Math]::Max(1, $MaxReloadsPer10m)
+    $brkCool = [Math]::Max(60, $BreakerCooldownSec)
+    $stagger = [Math]::Max(0, $StaggerSec)
+
+    return @{
+        probe_interval_sec        = $probeInt
+        fast_probe_interval_sec   = $fastInt
+        fail_threshold            = $failThr
+        grace_sec                 = $grace
+        tier1_verify_cooldown_sec = $t1Cool
+        tier2_fail_threshold      = $t2Thr
+        reload_cooldown_sec       = $relCool
+        max_reloads_per_10m       = $maxRel
+        breaker_cooldown_sec      = $brkCool
+        stagger_sec               = $stagger
+        state                     = 'healthy'
+        consecutive_fails         = 0
+        tier1_done                = $false
+        tier1_at                  = $null
+        tier1_fails_after         = 0
+        grace_until               = $Now.AddSeconds($grace)
+        next_probe_at             = $Now.AddSeconds($grace + $stagger)
+        last_reload_at            = $null
+        reload_timestamps         = @()
+        breaker_open_until        = $null
+        fast_probe_until          = $null
+        stagger_pending_until     = $null
+        last_action               = 'init'
+        last_reason               = ''
+    }
+}
+
+function Set-SelfHealGrace {
+    param(
+        [Parameter(Mandatory)][hashtable]$State,
+        [datetime]$Now = (Get-Date),
+        [string]$Reason = 'manual_grace',
+        [switch]$ResetBreaker
+    )
+    $grace = [Math]::Max(0, [int]$State.grace_sec)
+    $State.grace_until = $Now.AddSeconds($grace)
+    $State.consecutive_fails = 0
+    $State.tier1_done = $false
+    $State.tier1_at = $null
+    $State.tier1_fails_after = 0
+    $State.stagger_pending_until = $null
+    $State.fast_probe_until = $null
+    $State.next_probe_at = $Now.AddSeconds($grace)
+    if ($ResetBreaker) {
+        $State.breaker_open_until = $null
+        $State.reload_timestamps = @()
+        $State.state = 'grace'
+    } elseif ([string]$State.state -ne 'breaker_open') {
+        $State.state = 'grace'
+    }
+    $State.last_reason = $Reason
+}
+
+function Build-ControllerRestartCommand {
+    param(
+        [Parameter(Mandatory)][int]$OldPid,
+        [Parameter(Mandatory)][string]$ScriptPath,
+        [Parameter(Mandatory)][string]$LogPath,
+        [int]$WaitTimeoutSec = 15
+    )
+    if ($WaitTimeoutSec -lt 1) { $WaitTimeoutSec = 1 }
+    $escScript = $ScriptPath -replace "'", "''"
+    $escLog = $LogPath -replace "'", "''"
+    return "`$deadline = (Get-Date).AddSeconds($WaitTimeoutSec); while ((Get-Date) -lt `$deadline -and (Get-Process -Id $OldPid -ErrorAction SilentlyContinue)) { Start-Sleep -Milliseconds 250 }; Start-Sleep -Milliseconds 500; try { & '$escScript' } catch { `$line = '{0} restart-helper failed: {1}' -f (Get-Date).ToString('yyyy-MM-dd HH:mm:ss'), `$_.Exception.Message; Add-Content -LiteralPath '$escLog' -Value `$line -Encoding UTF8 }"
+}
+
+function Build-ControllerRestartScript {
+    param(
+        [Parameter(Mandatory)][int]$OldPid,
+        [Parameter(Mandatory)][string]$ScriptPath,
+        [Parameter(Mandatory)][string]$LogPath,
+        [string]$TaskName = 'PerAppProxy-Controller',
+        [int]$WaitTimeoutSec = 15
+    )
+    if ($WaitTimeoutSec -lt 1) { $WaitTimeoutSec = 1 }
+    $escScript = $ScriptPath -replace "'", "''"
+    $escLog = $LogPath -replace "'", "''"
+    $escTask = $TaskName -replace "'", "''"
+    return @"
+`$ErrorActionPreference = 'Stop'
+`$deadline = (Get-Date).AddSeconds($WaitTimeoutSec)
+while ((Get-Date) -lt `$deadline -and (Get-Process -Id $OldPid -ErrorAction SilentlyContinue)) {
+    Start-Sleep -Milliseconds 250
+}
+Start-Sleep -Milliseconds 500
+try {
+    `$oldEap = `$ErrorActionPreference
+    `$ErrorActionPreference = 'Continue'
+    & schtasks.exe /Run /TN '$escTask' *> `$null
+    `$taskRc = `$LASTEXITCODE
+    `$ErrorActionPreference = `$oldEap
+    if (`$taskRc -ne 0) {
+        & '$escScript'
+    }
+} catch {
+    try {
+        `$line = '{0} restart-helper failed: {1}' -f (Get-Date).ToString('yyyy-MM-dd HH:mm:ss'), `$_.Exception.Message
+        Add-Content -LiteralPath '$escLog' -Value `$line -Encoding UTF8
+    } catch { }
+}
+"@
+}
+
+function New-SelfHealResult {
+    param(
+        [hashtable]$State,
+        [string]$Action,
+        [string]$Reason,
+        [int]$NextIntervalSec,
+        [datetime]$Now,
+        [switch]$UpdateNextProbe
+    )
+    $State.last_action = $Action
+    $State.last_reason = $Reason
+    if ($UpdateNextProbe) {
+        $State.next_probe_at = $Now.AddSeconds([Math]::Max(1, $NextIntervalSec))
+    }
+    return [PSCustomObject]@{
+        Action           = $Action
+        Reason           = $Reason
+        State            = [string]$State.state
+        ConsecutiveFails = [int]$State.consecutive_fails
+        ReloadCount10m   = @($State.reload_timestamps).Count
+        NextIntervalSec  = $NextIntervalSec
+        GraceUntil       = $State.grace_until
+        BreakerOpenUntil = $State.breaker_open_until
+    }
+}
+
+function Step-SelfHeal {
+    param(
+        [Parameter(Mandatory)][hashtable]$State,
+        [Parameter(Mandatory)][ValidateSet('perapp', 'tun', 'game', 'pure')][string]$Mode,
+        [bool]$Enabled = $true,
+        [bool]$InTransition = $false,
+        [string]$Phase = 'idle',
+        [bool]$CoreRunning = $true,
+        [Nullable[bool]]$ProbeOk = $null,
+        [Nullable[bool]]$DomesticOk = $null,
+        [bool]$NetworkChanged = $false,
+        [datetime]$Now = (Get-Date)
+    )
+    $probeInt = [int]$State.probe_interval_sec
+    $fastInt = [int]$State.fast_probe_interval_sec
+
+    # 1. Gates (must not mutate failure counters)
+    if (-not $Enabled) {
+        return (New-SelfHealResult -State $State -Action 'skip' -Reason 'disabled' -NextIntervalSec $probeInt -Now $Now)
+    }
+    if ($InTransition -or ($Phase -ne 'idle')) {
+        return (New-SelfHealResult -State $State -Action 'skip' -Reason 'in_transition' -NextIntervalSec $probeInt -Now $Now)
+    }
+    if ($Mode -eq 'pure' -or $Mode -eq 'game') {
+        return (New-SelfHealResult -State $State -Action 'skip' -Reason ("mode_" + $Mode) -NextIntervalSec $probeInt -Now $Now)
+    }
+    if (-not $CoreRunning) {
+        return (New-SelfHealResult -State $State -Action 'skip' -Reason 'core_not_running' -NextIntervalSec $probeInt -Now $Now)
+    }
+    if ($null -ne $State.grace_until -and $Now -lt [datetime]$State.grace_until) {
+        $remGrace = [Math]::Max(1, [int][Math]::Ceiling(([datetime]$State.grace_until - $Now).TotalSeconds))
+        return (New-SelfHealResult -State $State -Action 'skip' -Reason 'in_grace' -NextIntervalSec $remGrace -Now $Now)
+    }
+
+    # 2. Prune 10m rolling reload window
+    $cutoff10m = $Now.AddMinutes(-10)
+    $State.reload_timestamps = @($State.reload_timestamps | Where-Object { ([datetime]$_) -gt $cutoff10m })
+
+    # 3. NetworkAddressChanged event handling
+    if ($NetworkChanged) {
+        $breakerReleased = $false
+        if ([string]$State.state -eq 'breaker_open') {
+            $State.state = 'healthy'
+            $State.breaker_open_until = $null
+            $State.reload_timestamps = @()
+            $State.consecutive_fails = 0
+            $State.tier1_done = $false
+            $State.tier1_at = $null
+            $State.tier1_fails_after = 0
+            $State.stagger_pending_until = $null
+            $breakerReleased = $true
+        } elseif ($Mode -eq 'tun' -and [bool]$State.tier1_done -and [int]$State.tier1_fails_after -ge [int]$State.tier2_fail_threshold) {
+            $State.tier1_done = $false
+            $State.tier1_at = $null
+            $State.tier1_fails_after = 0
+            $State.consecutive_fails = 0
+        }
+        $State.fast_probe_until = $Now.AddSeconds($fastInt * ([int]$State.fail_threshold + 2))
+        if ($null -eq $ProbeOk) {
+            $ncReason = if ($breakerReleased) { 'breaker_released_network_change' } else { 'network_changed_fast_probe' }
+            return (New-SelfHealResult -State $State -Action 'none' -Reason $ncReason -NextIntervalSec $fastInt -Now $Now -UpdateNextProbe)
+        }
+    }
+
+    # 4. No probe result provided (pre-check gate call)
+    if ($null -eq $ProbeOk) {
+        if ([string]$State.state -eq 'breaker_open' -and ($null -eq $State.breaker_open_until -or $Now -lt [datetime]$State.breaker_open_until)) {
+            return (New-SelfHealResult -State $State -Action 'breaker_hold' -Reason 'breaker_open' -NextIntervalSec $probeInt -Now $Now)
+        }
+        return (New-SelfHealResult -State $State -Action 'none' -Reason 'no_probe' -NextIntervalSec $probeInt -Now $Now)
+    }
+
+    # 5. Breaker open state check
+    if ([string]$State.state -eq 'breaker_open') {
+        if ($ProbeOk -eq $true) {
+            $State.state = 'healthy'
+            $State.breaker_open_until = $null
+            $State.consecutive_fails = 0
+            $State.tier1_done = $false
+            $State.tier1_at = $null
+            $State.tier1_fails_after = 0
+            $State.stagger_pending_until = $null
+            $State.fast_probe_until = $null
+            $State.reload_timestamps = @()
+            return (New-SelfHealResult -State $State -Action 'none' -Reason 'breaker_recovered' -NextIntervalSec $probeInt -Now $Now -UpdateNextProbe)
+        }
+        if ($null -ne $State.breaker_open_until -and $Now -ge [datetime]$State.breaker_open_until) {
+            $State.state = 'healthy'
+            $State.breaker_open_until = $null
+            $State.consecutive_fails = 0
+            $State.tier1_done = $false
+            $State.tier1_at = $null
+            $State.tier1_fails_after = 0
+            $State.stagger_pending_until = $null
+            $State.reload_timestamps = @()
+        } else {
+            return (New-SelfHealResult -State $State -Action 'breaker_hold' -Reason 'breaker_open' -NextIntervalSec $probeInt -Now $Now -UpdateNextProbe)
+        }
+    }
+
+    # 6. Probe succeeded
+    if ($ProbeOk -eq $true) {
+        $State.state = 'healthy'
+        $State.consecutive_fails = 0
+        $State.tier1_done = $false
+        $State.tier1_at = $null
+        $State.tier1_fails_after = 0
+        $State.stagger_pending_until = $null
+        $State.fast_probe_until = $null
+        return (New-SelfHealResult -State $State -Action 'none' -Reason 'healthy' -NextIntervalSec $probeInt -Now $Now -UpdateNextProbe)
+    }
+
+    # 7. Probe failed
+    $wasWanDown = ([string]$State.state -eq 'wan_down')
+    if ($Mode -eq 'perapp') {
+        if ($DomesticOk -eq $false) {
+            $State.state = 'wan_down'
+            return (New-SelfHealResult -State $State -Action 'none' -Reason 'wan_down_wait' -NextIntervalSec $fastInt -Now $Now -UpdateNextProbe)
+        }
+        if ($wasWanDown -and ($DomesticOk -eq $true)) {
+            $State.consecutive_fails = [Math]::Max([int]$State.consecutive_fails, [int]$State.fail_threshold)
+            $State.tier1_done = $true
+            $State.tier1_at = $Now
+            $State.tier1_fails_after = 0
+            $State.state = 'tier1_wait'
+            return (New-SelfHealResult -State $State -Action 'flush_and_fallback' -Reason 'wan_recovered_flush' -NextIntervalSec ([int]$State.tier1_verify_cooldown_sec) -Now $Now -UpdateNextProbe)
+        }
+    }
+
+    $baseInterval = if ($null -ne $State.fast_probe_until -and $Now -lt [datetime]$State.fast_probe_until) { $fastInt } else { $probeInt }
+    $State.consecutive_fails = [int]$State.consecutive_fails + 1
+
+    # 7a. Pre-Tier-1 (fast 5s re-probe on early failures to compress ifup-wan detection to ~15s)
+    if (-not [bool]$State.tier1_done) {
+        if ([int]$State.consecutive_fails -lt [int]$State.fail_threshold) {
+            $State.state = 'degraded'
+            $r = "fail_below_threshold_$($State.consecutive_fails)_of_$($State.fail_threshold)"
+            return (New-SelfHealResult -State $State -Action 'none' -Reason $r -NextIntervalSec $fastInt -Now $Now -UpdateNextProbe)
+        }
+        $State.tier1_done = $true
+        $State.tier1_at = $Now
+        $State.tier1_fails_after = 0
+        $State.state = 'tier1_wait'
+        return (New-SelfHealResult -State $State -Action 'flush_and_fallback' -Reason 'tier1_threshold_reached' -NextIntervalSec ([int]$State.tier1_verify_cooldown_sec) -Now $Now -UpdateNextProbe)
+    }
+
+    # 7b. Post-Tier-1
+    if ($null -ne $State.tier1_at -and ($Now - [datetime]$State.tier1_at).TotalSeconds -lt [int]$State.tier1_verify_cooldown_sec) {
+        $rem = [Math]::Max(1, [int][Math]::Ceiling([int]$State.tier1_verify_cooldown_sec - ($Now - [datetime]$State.tier1_at).TotalSeconds))
+        return (New-SelfHealResult -State $State -Action 'none' -Reason 'tier1_cooldown' -NextIntervalSec $rem -Now $Now -UpdateNextProbe)
+    }
+    $State.tier1_fails_after = [int]$State.tier1_fails_after + 1
+    if ([int]$State.tier1_fails_after -lt [int]$State.tier2_fail_threshold) {
+        $r = "tier1_verify_fail_$($State.tier1_fails_after)_of_$($State.tier2_fail_threshold)"
+        return (New-SelfHealResult -State $State -Action 'none' -Reason $r -NextIntervalSec $baseInterval -Now $Now -UpdateNextProbe)
+    }
+
+    # TUN mode never reloads core (avoids tearing down virtual adapter)
+    if ($Mode -eq 'tun') {
+        return (New-SelfHealResult -State $State -Action 'none' -Reason 'tun_no_reload' -NextIntervalSec $probeInt -Now $Now -UpdateNextProbe)
+    }
+
+    # 7c. Tier 2 (perapp only): breaker, cooldown, stagger, then reload
+    if (@($State.reload_timestamps).Count -ge [int]$State.max_reloads_per_10m) {
+        $State.state = 'breaker_open'
+        $State.breaker_open_until = $Now.AddSeconds([int]$State.breaker_cooldown_sec)
+        $State.stagger_pending_until = $null
+        return (New-SelfHealResult -State $State -Action 'breaker_hold' -Reason 'breaker_tripped_max_reloads' -NextIntervalSec $probeInt -Now $Now -UpdateNextProbe)
+    }
+    if ($null -ne $State.last_reload_at -and ($Now - [datetime]$State.last_reload_at).TotalSeconds -lt [int]$State.reload_cooldown_sec) {
+        $rem = [int][Math]::Ceiling([int]$State.reload_cooldown_sec - ($Now - [datetime]$State.last_reload_at).TotalSeconds)
+        $nextSec = [Math]::Max(5, [Math]::Min($probeInt, $rem))
+        return (New-SelfHealResult -State $State -Action 'none' -Reason 'reload_cooldown' -NextIntervalSec $nextSec -Now $Now -UpdateNextProbe)
+    }
+    if ([int]$State.stagger_sec -gt 0) {
+        if ($null -eq $State.stagger_pending_until) {
+            $State.stagger_pending_until = $Now.AddSeconds([int]$State.stagger_sec)
+            return (New-SelfHealResult -State $State -Action 'none' -Reason 'stagger_wait' -NextIntervalSec ([int]$State.stagger_sec) -Now $Now -UpdateNextProbe)
+        }
+        if ($Now -lt [datetime]$State.stagger_pending_until) {
+            $rem = [Math]::Max(1, [int][Math]::Ceiling(([datetime]$State.stagger_pending_until - $Now).TotalSeconds))
+            return (New-SelfHealResult -State $State -Action 'none' -Reason 'stagger_wait' -NextIntervalSec $rem -Now $Now -UpdateNextProbe)
+        }
+    }
+
+    $State.last_reload_at = $Now
+    $State.reload_timestamps = @($State.reload_timestamps) + @($Now)
+    $State.grace_until = $Now.AddSeconds([int]$State.grace_sec)
+    $State.consecutive_fails = 0
+    $State.tier1_done = $false
+    $State.tier1_at = $null
+    $State.tier1_fails_after = 0
+    $State.stagger_pending_until = $null
+    $State.fast_probe_until = $null
+    $State.state = 'grace'
+    return (New-SelfHealResult -State $State -Action 'reload_core' -Reason 'tier2_reload' -NextIntervalSec ([int]$State.grace_sec) -Now $Now -UpdateNextProbe)
+}

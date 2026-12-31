@@ -37,10 +37,12 @@ try {
         Start-Service -Name 'ProxyBridgeSvc' -ErrorAction SilentlyContinue
     }
 
-    Write-Host '[2/6] 正在移除计划任务 \PerAppProxy-Tun 与 \PerAppProxy-Controller...' -ForegroundColor Cyan
+    Write-Host '[2/6] 正在移除计划任务 \PerAppProxy-Tun、\PerAppProxy-Controller、\PerAppProxy-Restarter 与 \PerAppProxy-NetFailover...' -ForegroundColor Cyan
     Unregister-ScheduledTask -TaskName 'PerAppProxy-Tun' -Confirm:$false -ErrorAction SilentlyContinue
     & schtasks.exe /Delete /F /TN '\PerAppProxy-Tun' 2>$null | Out-Null
     & schtasks.exe /Delete /F /TN 'PerAppProxy-Controller' 2>$null | Out-Null
+    & schtasks.exe /Delete /F /TN 'PerAppProxy-Restarter' 2>$null | Out-Null
+    & schtasks.exe /Delete /F /TN 'PerAppProxy-NetFailover' 2>$null | Out-Null
 
     Write-Host '[3/6] 正在停止守护控制器、本地代理内核与控制面板...' -ForegroundColor Cyan
     $quitFlag = Join-Path $state 'quit.flag'

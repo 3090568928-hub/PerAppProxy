@@ -143,6 +143,38 @@ def validate_modes_patch(patch):
     return True, out
 
 
+_SELF_HEAL_INT_BOUNDS = {
+    "stagger_sec": (0, 300),
+    "probe_interval_sec": (5, 600),
+    "fast_probe_interval_sec": (2, 60),
+    "fail_threshold": (1, 10),
+    "grace_sec": (0, 600),
+    "tier1_verify_cooldown_sec": (5, 300),
+    "tier2_fail_threshold": (1, 10),
+    "reload_cooldown_sec": (10, 3600),
+    "max_reloads_per_10m": (1, 20),
+    "breaker_cooldown_sec": (60, 3600),
+}
+
+
+def _normalize_self_heal(raw_sh):
+    out = {}
+    if not isinstance(raw_sh, dict):
+        return out
+    if isinstance(raw_sh.get("enabled"), bool):
+        out["enabled"] = raw_sh["enabled"]
+    for key, (lo, hi) in _SELF_HEAL_INT_BOUNDS.items():
+        if key not in raw_sh:
+            continue
+        val = raw_sh[key]
+        if isinstance(val, bool) or not isinstance(val, (int, float)):
+            continue
+        ival = int(val)
+        if lo <= ival <= hi:
+            out[key] = ival
+    return out
+
+
 def normalize_modes(raw):
     cfg = default_modes()
     if not isinstance(raw, dict):
@@ -176,6 +208,10 @@ def normalize_modes(raw):
             ok, cleaned = validate_process_list(tun["direct_processes_extra"], max_items=64)
             if ok:
                 cfg["tun"]["direct_processes_extra"] = cleaned
+
+    sh = raw.get("self_heal")
+    if isinstance(sh, dict):
+        cfg["self_heal"] = _normalize_self_heal(sh)
 
     return cfg
 

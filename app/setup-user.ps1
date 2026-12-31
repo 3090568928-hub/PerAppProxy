@@ -1,4 +1,4 @@
-﻿# Non-elevated user setup for PerAppProxy v2.4.0:
+﻿# Non-elevated user setup for PerAppProxy v2.5.0:
 # init config, write ProxyBridge profile, startup entries, shortcuts, start controller.
 param(
     [switch]$HotReload,
@@ -63,7 +63,7 @@ try {
 
     # v2.3: in TUN and pure mode ProxyBridge GUI is intentionally stopped, so
     # HotReload must NOT tear down TUN / zero-driver pure state.
-    if ($HotReload -and (Test-ControllerRunning) -and (($curMode -eq 'tun') -or ($curMode -eq 'pure') -or (Get-Process -Name @('ProxyBridge_CLI', 'ProxyBridge') -ErrorAction SilentlyContinue))) {
+    if ($HotReload -and (Test-ControllerRunning) -and (($curMode -eq 'tun') -or ($curMode -eq 'pure') -or (@(Get-Process -Name @('ProxyBridge_CLI', 'ProxyBridge') -ErrorAction SilentlyContinue).Count -gt 0))) {
         & $py -B (Join-Path $root 'app\setup_profile.py') --mode $curMode --root $root | Out-Null
         if ($LASTEXITCODE -ne 0) { throw '写入 ProxyBridge 配置失败' }
 
@@ -124,6 +124,10 @@ try {
     $taskCmd = '"' + $wscript + '" //nologo "' + (Join-Path $root 'app\run-hidden.vbs') + '"'
     & schtasks.exe /Create /TN $taskName /TR $taskCmd /SC ONCE /ST 23:59 /IT /F | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "注册计划任务 $taskName 失败 (exit=$LASTEXITCODE)" }
+    $hardenScript = Join-Path $PSScriptRoot 'harden-task.ps1'
+    if (Test-Path -LiteralPath $hardenScript) {
+        & $hardenScript -TaskName $taskName -ScriptPath (Join-Path $root 'app\run-hidden.vbs') | Out-Null
+    }
 
     # 5. Stop previous controller / sing-box / ProxyBridge client cleanly.
     Get-Process -Name @('ProxyBridge_CLI', 'ProxyBridge') -ErrorAction SilentlyContinue | ForEach-Object { try { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue } catch { } }

@@ -963,6 +963,403 @@ if (Test-Path -LiteralPath $script:TunCfgHome) {
     Remove-Item -LiteralPath $script:TunCfgHome -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+# ------------------------------------------------------------------ v2.5.0 self-heal state machine & CLI launch
+
+Run-Case 'pb_launch_spec_non_elevated_uses_gui_even_when_cli_exists' {
+    $spec = Resolve-PbLaunchSpec -CliExe 'C:\PF\ProxyBridge_CLI.exe' -ProfilePath 'D:\Apps\PerApp.pbprofile' -GuiExe 'C:\PF\ProxyBridge.exe' -IsElevated $false -CliExists $true -ProfileExists $true -GuiExists $true
+    Assert-Equal $spec.Mode 'gui' 'non-elevated explicit false uses gui'
+    Assert-Equal $spec.FilePath 'C:\PF\ProxyBridge.exe' 'gui path'
+    Assert-ArrayEqual -Actual $spec.ArgumentList -Expected @('--minimized') -Label 'gui args'
+    Assert-True $spec.HideTray 'gui polls HideTray'
+
+    $specDefault = Resolve-PbLaunchSpec -CliExe 'C:\PF\ProxyBridge_CLI.exe' -ProfilePath 'D:\Apps\PerApp.pbprofile' -GuiExe 'C:\PF\ProxyBridge.exe' -CliExists $true -ProfileExists $true -GuiExists $true
+    Assert-Equal $specDefault.Mode 'gui' 'default IsElevated=false uses gui'
+    Assert-True $specDefault.HideTray 'default polls HideTray'
+}
+Run-Case 'pb_launch_spec_non_elevated_no_gui_returns_none' {
+    $spec = Resolve-PbLaunchSpec -CliExe 'C:\PF\ProxyBridge_CLI.exe' -ProfilePath 'D:\Apps\PerApp.pbprofile' -GuiExe 'C:\PF\ProxyBridge.exe' -IsElevated $false -CliExists $true -ProfileExists $true -GuiExists $false
+    Assert-Equal $spec.Mode 'none' 'non-elevated without gui must return none'
+    Assert-Equal $spec.FilePath '' 'empty path'
+}
+Run-Case 'pb_launch_spec_elevated_prefers_cli_when_both_exist' {
+    $spec = Resolve-PbLaunchSpec -CliExe 'C:\PF\ProxyBridge_CLI.exe' -ProfilePath 'D:\Apps\PerApp.pbprofile' -GuiExe 'C:\PF\ProxyBridge.exe' -IsElevated $true -CliExists $true -ProfileExists $true -GuiExists $true
+    Assert-Equal $spec.Mode 'cli' 'elevated launch mode'
+    Assert-Equal $spec.FilePath 'C:\PF\ProxyBridge_CLI.exe' 'cli path'
+    Assert-ArrayEqual -Actual $spec.ArgumentList -Expected @('--profile', '"D:\Apps\PerApp.pbprofile"') -Label 'cli args'
+    Assert-True (-not $spec.HideTray) 'cli must not poll HideTray'
+}
+Run-Case 'pb_launch_spec_elevated_falls_back_gui_when_cli_missing' {
+    $spec = Resolve-PbLaunchSpec -CliExe 'C:\PF\ProxyBridge_CLI.exe' -ProfilePath 'D:\Apps\PerApp.pbprofile' -GuiExe 'C:\PF\ProxyBridge.exe' -IsElevated $true -CliExists $false -ProfileExists $true -GuiExists $true
+    Assert-Equal $spec.Mode 'gui' 'fallback mode'
+    Assert-Equal $spec.FilePath 'C:\PF\ProxyBridge.exe' 'gui path'
+    Assert-ArrayEqual -Actual $spec.ArgumentList -Expected @('--minimized') -Label 'gui args'
+    Assert-True $spec.HideTray 'gui polls HideTray'
+}
+Run-Case 'pb_launch_spec_elevated_falls_back_gui_when_profile_missing' {
+    $spec = Resolve-PbLaunchSpec -CliExe 'C:\PF\ProxyBridge_CLI.exe' -ProfilePath 'D:\Apps\PerApp.pbprofile' -GuiExe 'C:\PF\ProxyBridge.exe' -IsElevated $true -CliExists $true -ProfileExists $false -GuiExists $true
+    Assert-Equal $spec.Mode 'gui' 'profile missing fallback'
+}
+Run-Case 'pb_launch_spec_none_when_all_missing' {
+    $spec = Resolve-PbLaunchSpec -CliExe 'C:\PF\ProxyBridge_CLI.exe' -ProfilePath 'D:\Apps\PerApp.pbprofile' -GuiExe 'C:\PF\ProxyBridge.exe' -IsElevated $true -CliExists $false -ProfileExists $false -GuiExists $false
+    Assert-Equal $spec.Mode 'none' 'none mode'
+    Assert-Equal $spec.FilePath '' 'empty path'
+}
+
+Run-Case 'selfheal_skip_gates_do_not_mutate_fails' {
+    $t0 = [datetime]'2026-12-30 00:00:00'
+    $s = New-SelfHealState -GraceSec 60 -Now $t0
+    $rGrace = Step-SelfHeal -State $s -Mode 'perapp' -ProbeOk $false -Now $t0.AddSeconds(30)
+    Assert-Equal $rGrace.Action 'skip' 'grace action'
+    Assert-Equal $rGrace.Reason 'in_grace' 'grace reason'
+    Assert-Equal $s.consecutive_fails 0 'grace fails unchanged'
+
+    $t1 = $t0.AddSeconds(61)
+    Assert-Equal (Step-SelfHeal -State $s -Mode 'perapp' -Enabled $false -ProbeOk $false -Now $t1).Reason 'disabled' 'disabled'
+    Assert-Equal (Step-SelfHeal -State $s -Mode 'perapp' -InTransition $true -ProbeOk $false -Now $t1).Reason 'in_transition' 'in_transition'
+    Assert-Equal (Step-SelfHeal -State $s -Mode 'perapp' -Phase 'switching' -ProbeOk $false -Now $t1).Reason 'in_transition' 'phase switching'
+    Assert-Equal (Step-SelfHeal -State $s -Mode 'pure' -ProbeOk $false -Now $t1).Reason 'mode_pure' 'pure skip'
+    Assert-Equal (Step-SelfHeal -State $s -Mode 'game' -ProbeOk $false -Now $t1).Reason 'mode_game' 'game skip'
+    Assert-Equal (Step-SelfHeal -State $s -Mode 'perapp' -CoreRunning $false -ProbeOk $false -Now $t1).Reason 'core_not_running' 'core stopped'
+    Assert-Equal $s.consecutive_fails 0 'no gate mutated fails'
+}
+
+Run-Case 'selfheal_three_fail_threshold_tier1_and_reset' {
+    $t0 = [datetime]'2026-12-30 00:00:00'
+    $s = New-SelfHealState -GraceSec 60 -FailThreshold 3 -Tier1VerifyCooldownSec 15 -Now $t0
+    $t = $t0.AddSeconds(65)
+    $r1 = Step-SelfHeal -State $s -Mode 'perapp' -ProbeOk $false -Now $t
+    Assert-Equal $r1.Action 'none' 'fail 1'
+    Assert-Equal $r1.ConsecutiveFails 1 'count 1'
+    Assert-Equal $r1.NextIntervalSec 5 'fail 1 fast 5s reprobe'
+    $r2 = Step-SelfHeal -State $s -Mode 'perapp' -ProbeOk $false -Now $t.AddSeconds(5)
+    Assert-Equal $r2.Action 'none' 'fail 2'
+    Assert-Equal $r2.ConsecutiveFails 2 'count 2'
+    Assert-Equal $r2.NextIntervalSec 5 'fail 2 fast 5s reprobe'
+    $rOk = Step-SelfHeal -State $s -Mode 'perapp' -ProbeOk $true -Now $t.AddSeconds(10)
+    Assert-Equal $rOk.Action 'none' 'ok resets'
+    Assert-Equal $s.consecutive_fails 0 'fails reset'
+
+    [void](Step-SelfHeal -State $s -Mode 'perapp' -ProbeOk $false -Now $t.AddSeconds(70))
+    [void](Step-SelfHeal -State $s -Mode 'perapp' -ProbeOk $false -Now $t.AddSeconds(100))
+    $r3 = Step-SelfHeal -State $s -Mode 'perapp' -ProbeOk $false -Now $t.AddSeconds(130)
+    Assert-Equal $r3.Action 'flush_and_fallback' 'fail 3 triggers tier1'
+    Assert-Equal $r3.NextIntervalSec 15 'tier1 cooldown interval'
+    Assert-True $s.tier1_done 'tier1_done set'
+    $rCool = Step-SelfHeal -State $s -Mode 'perapp' -ProbeOk $false -Now $t.AddSeconds(135)
+    Assert-Equal $rCool.Action 'none' 'cooldown holds'
+    Assert-Equal $rCool.Reason 'tier1_cooldown' 'cooldown reason'
+}
+
+Run-Case 'selfheal_network_change_fast_probe_no_false_trigger' {
+    $t0 = [datetime]'2026-12-30 00:00:00'
+    $s = New-SelfHealState -GraceSec 0 -FastProbeIntervalSec 5 -FailThreshold 3 -Now $t0
+    $rNc = Step-SelfHeal -State $s -Mode 'perapp' -NetworkChanged $true -Now $t0.AddSeconds(10)
+    Assert-Equal $rNc.Action 'none' 'network change alone does not act'
+    Assert-Equal $rNc.Reason 'network_changed_fast_probe' 'nc reason'
+    Assert-Equal $rNc.NextIntervalSec 5 'fast probe interval'
+
+    $rf1 = Step-SelfHeal -State $s -Mode 'perapp' -ProbeOk $false -Now $t0.AddSeconds(15)
+    Assert-Equal $rf1.Action 'none' 'first fail after nc still holds'
+    Assert-Equal $rf1.NextIntervalSec 5 'keeps fast probe interval'
+    $rf2 = Step-SelfHeal -State $s -Mode 'perapp' -ProbeOk $false -Now $t0.AddSeconds(20)
+    Assert-Equal $rf2.Action 'none' 'second fail after nc still holds'
+    $rf3 = Step-SelfHeal -State $s -Mode 'perapp' -ProbeOk $false -Now $t0.AddSeconds(25)
+    Assert-Equal $rf3.Action 'flush_and_fallback' 'third fail triggers tier1'
+}
+
+Run-Case 'selfheal_tier2_reload_cooldown_and_10m_breaker' {
+    $t0 = [datetime]'2026-12-30 00:00:00'
+    $s = New-SelfHealState -GraceSec 60 -FailThreshold 3 -Tier1VerifyCooldownSec 15 -Tier2FailThreshold 2 -ReloadCooldownSec 120 -MaxReloadsPer10m 3 -BreakerCooldownSec 600 -Now $t0
+
+    function Drive-ToTier2($st, $at) {
+        [void](Step-SelfHeal -State $st -Mode 'perapp' -ProbeOk $false -Now $at)
+        [void](Step-SelfHeal -State $st -Mode 'perapp' -ProbeOk $false -Now $at.AddSeconds(10))
+        $t1 = Step-SelfHeal -State $st -Mode 'perapp' -ProbeOk $false -Now $at.AddSeconds(20)
+        Assert-Equal $t1.Action 'flush_and_fallback' 'drive tier1'
+        [void](Step-SelfHeal -State $st -Mode 'perapp' -ProbeOk $false -Now $at.AddSeconds(36))
+        return (Step-SelfHeal -State $st -Mode 'perapp' -ProbeOk $false -Now $at.AddSeconds(46))
+    }
+
+    $r1 = Drive-ToTier2 $s $t0.AddSeconds(60)
+    Assert-Equal $r1.Action 'reload_core' 'reload 1'
+    Assert-Equal $r1.ReloadCount10m 1 'reload count 1'
+    Assert-Equal $s.state 'grace' 'grace after reload'
+    Assert-Equal (Step-SelfHeal -State $s -Mode 'perapp' -ProbeOk $false -Now $t0.AddSeconds(130)).Reason 'in_grace' '60s grace active after reload'
+
+    $rEarly = Drive-ToTier2 $s $t0.AddSeconds(167)
+    Assert-Equal $rEarly.Action 'none' 'cooldown blocks reload'
+    Assert-Equal $rEarly.Reason 'reload_cooldown' 'cooldown reason'
+
+    $r2 = Step-SelfHeal -State $s -Mode 'perapp' -ProbeOk $false -Now $t0.AddSeconds(230)
+    Assert-Equal $r2.Action 'reload_core' 'reload 2'
+    Assert-Equal $r2.ReloadCount10m 2 'reload count 2'
+
+    $r3 = Drive-ToTier2 $s $t0.AddSeconds(360)
+    Assert-Equal $r3.Action 'reload_core' 'reload 3'
+    Assert-Equal $r3.ReloadCount10m 3 'reload count 3'
+
+    $rBrk = Drive-ToTier2 $s $t0.AddSeconds(500)
+    Assert-Equal $rBrk.Action 'breaker_hold' 'breaker tripped'
+    Assert-Equal $rBrk.Reason 'breaker_tripped_max_reloads' 'breaker reason'
+    Assert-Equal $s.state 'breaker_open' 'breaker state'
+    Assert-Equal (Step-SelfHeal -State $s -Mode 'perapp' -ProbeOk $false -Now $t0.AddSeconds(600)).Action 'breaker_hold' 'stays in breaker_hold'
+}
+
+Run-Case 'selfheal_breaker_exit_paths' {
+    $t0 = [datetime]'2026-12-30 00:00:00'
+
+    $s1 = New-SelfHealState -GraceSec 0 -BreakerCooldownSec 600 -Now $t0
+    $s1.state = 'breaker_open'
+    $s1.breaker_open_until = $t0.AddSeconds(600)
+    $s1.reload_timestamps = @($t0, $t0, $t0)
+    $rec = Step-SelfHeal -State $s1 -Mode 'perapp' -ProbeOk $true -Now $t0.AddSeconds(120)
+    Assert-Equal $rec.Action 'none' 'recovery action'
+    Assert-Equal $rec.Reason 'breaker_recovered' 'recovery reason'
+    Assert-Equal $s1.state 'healthy' 'state healthy'
+    Assert-Equal @($s1.reload_timestamps).Count 0 'reload timestamps cleared'
+
+    $s2 = New-SelfHealState -GraceSec 0 -BreakerCooldownSec 600 -FastProbeIntervalSec 5 -Now $t0
+    $s2.state = 'breaker_open'
+    $s2.breaker_open_until = $t0.AddSeconds(600)
+    $s2.reload_timestamps = @($t0, $t0, $t0)
+    $s2.last_reload_at = $t0
+    $rel = Step-SelfHeal -State $s2 -Mode 'perapp' -NetworkChanged $true -Now $t0.AddSeconds(60)
+    Assert-Equal $rel.Reason 'breaker_released_network_change' 'nc releases breaker'
+    Assert-Equal $s2.state 'healthy' 'state healthy after nc'
+    Assert-True ($null -ne $s2.last_reload_at) 'last_reload_at kept for cooldown protection'
+
+    $s3 = New-SelfHealState -GraceSec 0 -BreakerCooldownSec 600 -FailThreshold 3 -Now $t0
+    $s3.state = 'breaker_open'
+    $s3.breaker_open_until = $t0.AddSeconds(600)
+    $s3.reload_timestamps = @($t0, $t0, $t0)
+    $exp = Step-SelfHeal -State $s3 -Mode 'perapp' -ProbeOk $false -Now $t0.AddSeconds(605)
+    Assert-Equal $exp.Action 'none' 'expiry re-enters fail counting'
+    Assert-Equal $s3.state 'degraded' 'degraded after expiry fail 1'
+    Assert-Equal $s3.consecutive_fails 1 'fresh fail count after expiry'
+}
+
+Run-Case 'selfheal_tun_mode_tier1_only_never_reloads' {
+    $t0 = [datetime]'2026-12-30 00:00:00'
+    $s = New-SelfHealState -GraceSec 0 -FailThreshold 3 -Tier1VerifyCooldownSec 15 -Tier2FailThreshold 2 -Now $t0
+    [void](Step-SelfHeal -State $s -Mode 'tun' -ProbeOk $false -Now $t0.AddSeconds(1))
+    [void](Step-SelfHeal -State $s -Mode 'tun' -ProbeOk $false -Now $t0.AddSeconds(2))
+    $t1 = Step-SelfHeal -State $s -Mode 'tun' -ProbeOk $false -Now $t0.AddSeconds(3)
+    Assert-Equal $t1.Action 'flush_and_fallback' 'tun allows tier1'
+    [void](Step-SelfHeal -State $s -Mode 'tun' -ProbeOk $false -Now $t0.AddSeconds(20))
+    $noRel = Step-SelfHeal -State $s -Mode 'tun' -ProbeOk $false -Now $t0.AddSeconds(30)
+    Assert-Equal $noRel.Action 'none' 'tun must never reload'
+    Assert-Equal $noRel.Reason 'tun_no_reload' 'tun reason'
+    Assert-Equal @($s.reload_timestamps).Count 0 'zero reloads in tun'
+
+    $nc = Step-SelfHeal -State $s -Mode 'tun' -NetworkChanged $true -Now $t0.AddSeconds(40)
+    Assert-Equal $nc.Reason 'network_changed_fast_probe' 'tun nc fast probe'
+    Assert-True (-not $s.tier1_done) 'tun tier1 reset on nc'
+}
+
+Run-Case 'selfheal_stagger_sec_delays_tier2_and_cancels_on_recovery' {
+    $t0 = [datetime]'2026-12-30 00:00:00'
+    $s = New-SelfHealState -GraceSec 0 -FailThreshold 3 -Tier1VerifyCooldownSec 15 -Tier2FailThreshold 2 -StaggerSec 15 -Now $t0
+    [void](Step-SelfHeal -State $s -Mode 'perapp' -ProbeOk $false -Now $t0.AddSeconds(1))
+    [void](Step-SelfHeal -State $s -Mode 'perapp' -ProbeOk $false -Now $t0.AddSeconds(2))
+    [void](Step-SelfHeal -State $s -Mode 'perapp' -ProbeOk $false -Now $t0.AddSeconds(3))
+    [void](Step-SelfHeal -State $s -Mode 'perapp' -ProbeOk $false -Now $t0.AddSeconds(20))
+    $st1 = Step-SelfHeal -State $s -Mode 'perapp' -ProbeOk $false -Now $t0.AddSeconds(30)
+    Assert-Equal $st1.Action 'none' 'stagger delays reload'
+    Assert-Equal $st1.Reason 'stagger_wait' 'stagger reason'
+    Assert-Equal $st1.NextIntervalSec 15 'stagger interval'
+
+    $stMid = Step-SelfHeal -State $s -Mode 'perapp' -ProbeOk $false -Now $t0.AddSeconds(40)
+    Assert-Equal $stMid.Reason 'stagger_wait' 'still staggering at +10s'
+    $stGo = Step-SelfHeal -State $s -Mode 'perapp' -ProbeOk $false -Now $t0.AddSeconds(46)
+    Assert-Equal $stGo.Action 'reload_core' 'fires after 15s stagger'
+
+    $s2 = New-SelfHealState -GraceSec 0 -FailThreshold 3 -Tier1VerifyCooldownSec 15 -Tier2FailThreshold 2 -StaggerSec 15 -Now $t0
+    [void](Step-SelfHeal -State $s2 -Mode 'perapp' -ProbeOk $false -Now $t0.AddSeconds(1))
+    [void](Step-SelfHeal -State $s2 -Mode 'perapp' -ProbeOk $false -Now $t0.AddSeconds(2))
+    [void](Step-SelfHeal -State $s2 -Mode 'perapp' -ProbeOk $false -Now $t0.AddSeconds(3))
+    [void](Step-SelfHeal -State $s2 -Mode 'perapp' -ProbeOk $false -Now $t0.AddSeconds(20))
+    Assert-Equal (Step-SelfHeal -State $s2 -Mode 'perapp' -ProbeOk $false -Now $t0.AddSeconds(30)).Reason 'stagger_wait' 'enter stagger'
+    Assert-Equal (Step-SelfHeal -State $s2 -Mode 'perapp' -ProbeOk $true -Now $t0.AddSeconds(35)).Reason 'healthy' 'recover cancels stagger'
+    Assert-True ($null -eq $s2.stagger_pending_until) 'stagger cleared'
+}
+
+Run-Case 'selfheal_set_grace_keeps_reload_history' {
+    $t0 = [datetime]'2026-12-30 00:00:00'
+    $s = New-SelfHealState -GraceSec 60 -Now $t0
+    $s.last_reload_at = $t0
+    $s.reload_timestamps = @($t0)
+    $s.consecutive_fails = 2
+    Set-SelfHealGrace -State $s -Now $t0.AddSeconds(10) -Reason 'manual_reload'
+    Assert-Equal $s.consecutive_fails 0 'grace resets fails'
+    Assert-Equal @($s.reload_timestamps).Count 1 'grace keeps reload_timestamps'
+    Assert-True ($null -ne $s.last_reload_at) 'grace keeps last_reload_at'
+    Assert-Equal (Step-SelfHeal -State $s -Mode 'perapp' -ProbeOk $false -Now $t0.AddSeconds(40)).Reason 'in_grace' 'grace active'
+}
+
+Run-Case 'selfheal_set_grace_reset_breaker_behavior' {
+    $t0 = [datetime]'2026-12-30 00:00:00'
+    $s = New-SelfHealState -GraceSec 60 -FailThreshold 3 -BreakerCooldownSec 600 -Now $t0
+    $s.state = 'breaker_open'
+    $s.breaker_open_until = $t0.AddSeconds(600)
+    $s.reload_timestamps = @($t0, $t0.AddSeconds(10), $t0.AddSeconds(20))
+    $s.consecutive_fails = 5
+
+    Set-SelfHealGrace -State $s -Now $t0.AddSeconds(30) -Reason 'tier2_auto'
+    Assert-Equal $s.state 'breaker_open' 'without switch stays breaker_open'
+    Assert-Equal @($s.reload_timestamps).Count 3 'without switch keeps reload_timestamps'
+    Assert-True ($null -ne $s.breaker_open_until) 'without switch keeps breaker_open_until'
+
+    Set-SelfHealGrace -State $s -Now $t0.AddSeconds(40) -Reason 'manual_reload' -ResetBreaker
+    Assert-Equal $s.state 'grace' 'with switch resets to grace'
+    Assert-Equal @($s.reload_timestamps).Count 0 'with switch clears reload_timestamps'
+    Assert-True ($null -eq $s.breaker_open_until) 'with switch clears breaker_open_until'
+    Assert-Equal $s.consecutive_fails 0 'with switch resets fails'
+    Assert-Equal (Step-SelfHeal -State $s -Mode 'perapp' -ProbeOk $false -Now $t0.AddSeconds(90)).Reason 'in_grace' 'grace active after reset'
+    $post = Step-SelfHeal -State $s -Mode 'perapp' -ProbeOk $false -Now $t0.AddSeconds(105)
+    Assert-Equal $post.Reason 'fail_below_threshold_1_of_3' 'post-grace evaluates normally instead of breaker_hold'
+    Assert-Equal $post.State 'degraded' 'post-grace state degraded'
+}
+
+Run-Case 'restart_command_builder_structure_escaping_and_error_log' {
+    $cmd = Build-ControllerRestartCommand -OldPid 4242 -ScriptPath "D:\Apps\O'Brien\PerAppProxy\app\controller.ps1" -LogPath "D:\Apps\O'Brien\PerAppProxy\logs\controller.log" -WaitTimeoutSec 15
+    Assert-True ($cmd.Contains('Get-Process -Id 4242')) 'checks old pid'
+    Assert-True ($cmd.Contains('AddSeconds(15)')) 'uses wait timeout'
+    Assert-True ($cmd.Contains('Start-Sleep -Milliseconds 250')) '250ms poll'
+    Assert-True ($cmd.Contains('Start-Sleep -Milliseconds 500')) '500ms settle'
+    Assert-True ($cmd.Contains("O''Brien\PerAppProxy\app\controller.ps1")) 'escapes script apostrophe'
+    Assert-True ($cmd.Contains("O''Brien\PerAppProxy\logs\controller.log")) 'escapes log apostrophe'
+    Assert-True ($cmd.Contains('catch')) 'has catch block'
+    Assert-True ($cmd.Contains('Add-Content -LiteralPath')) 'writes error log'
+    Assert-True ($cmd.Contains('-Encoding UTF8')) 'utf8 log encoding'
+    Assert-True (-not $cmd.Contains('"')) 'no double quotes inside command string'
+
+    $tokens = $null
+    $errs = $null
+    [void][System.Management.Automation.Language.Parser]::ParseInput($cmd, [ref]$tokens, [ref]$errs)
+    Assert-Equal @($errs).Count 0 ("generated command parse errors: " + ((@($errs) | ForEach-Object { $_.Message }) -join '; '))
+
+    $tmpLog = Join-Path ([IO.Path]::GetTempPath()) ('pap-v250-restart-' + [guid]::NewGuid().ToString('N') + '.log')
+    $missingScript = Join-Path ([IO.Path]::GetTempPath()) ('pap-v250-missing-' + [guid]::NewGuid().ToString('N') + '.ps1')
+    try {
+        $runCmd = Build-ControllerRestartCommand -OldPid 999999 -ScriptPath $missingScript -LogPath $tmpLog -WaitTimeoutSec 1
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -Command $runCmd | Out-Null
+        Assert-True (Test-Path -LiteralPath $tmpLog) 'restart helper error log created'
+        $logText = Get-Content -LiteralPath $tmpLog -Raw -Encoding UTF8
+        Assert-True ($logText -match 'restart-helper failed:') ("expected failure line in log, got: $logText")
+    } finally {
+        Remove-Item -LiteralPath $tmpLog -Force -ErrorAction SilentlyContinue
+    }
+}
+
+Run-Case 'selfheal_first_and_second_fail_fast_5s_reprobe' {
+    $t0 = [datetime]'2026-12-30 00:00:00'
+    $s = New-SelfHealState -GraceSec 0 -ProbeIntervalSec 30 -FastProbeIntervalSec 5 -FailThreshold 3 -Now $t0
+    $r1 = Step-SelfHeal -State $s -Mode 'perapp' -ProbeOk $false -Now $t0.AddSeconds(1)
+    Assert-Equal $r1.NextIntervalSec 5 'fail 1 fast interval'
+    Assert-Equal $s.next_probe_at $t0.AddSeconds(6) 'fail 1 next_probe_at +5s'
+    $r2 = Step-SelfHeal -State $s -Mode 'perapp' -ProbeOk $false -Now $t0.AddSeconds(6)
+    Assert-Equal $r2.NextIntervalSec 5 'fail 2 fast interval'
+    Assert-Equal $s.next_probe_at $t0.AddSeconds(11) 'fail 2 next_probe_at +5s'
+    $r3 = Step-SelfHeal -State $s -Mode 'perapp' -ProbeOk $false -Now $t0.AddSeconds(11)
+    Assert-Equal $r3.Action 'flush_and_fallback' '3rd fail at ~10s triggers tier1'
+}
+
+Run-Case 'selfheal_perapp_wan_down_gate_and_instant_recovery_flush' {
+    $t0 = [datetime]'2026-12-30 00:00:00'
+    $s = New-SelfHealState -GraceSec 0 -FastProbeIntervalSec 5 -FailThreshold 3 -Now $t0
+    $s.reload_timestamps = @($t0)
+    $w1 = Step-SelfHeal -State $s -Mode 'perapp' -ProbeOk $false -DomesticOk $false -Now $t0.AddSeconds(10)
+    Assert-Equal $w1.Action 'none' 'wan down no action'
+    Assert-Equal $w1.Reason 'wan_down_wait' 'wan down reason'
+    Assert-Equal $w1.State 'wan_down' 'wan down state'
+    Assert-Equal $w1.NextIntervalSec 5 'wan down fast 5s probe'
+    Assert-Equal $s.consecutive_fails 0 'wan down does not increment fails'
+    Assert-Equal @($s.reload_timestamps).Count 1 'wan down does not touch reload quota'
+
+    $recFlush = Step-SelfHeal -State $s -Mode 'perapp' -ProbeOk $false -DomesticOk $true -Now $t0.AddSeconds(20)
+    Assert-Equal $recFlush.Action 'flush_and_fallback' 'wan recovered triggers instant tier1'
+    Assert-Equal $recFlush.Reason 'wan_recovered_flush' 'wan recovered reason'
+    Assert-True $s.tier1_done 'tier1_done marked'
+
+    $s2 = New-SelfHealState -GraceSec 0 -Now $t0
+    [void](Step-SelfHeal -State $s2 -Mode 'perapp' -ProbeOk $false -DomesticOk $false -Now $t0.AddSeconds(10))
+    $recOk = Step-SelfHeal -State $s2 -Mode 'perapp' -ProbeOk $true -DomesticOk $true -Now $t0.AddSeconds(15)
+    Assert-Equal $recOk.State 'healthy' 'wan recovered healthy'
+    Assert-Equal $recOk.Action 'none' 'no flush when proxy ok'
+
+    $st = New-SelfHealState -GraceSec 0 -FailThreshold 3 -Now $t0
+    $tFail = Step-SelfHeal -State $st -Mode 'tun' -ProbeOk $false -DomesticOk $false -Now $t0.AddSeconds(10)
+    Assert-Equal $tFail.State 'degraded' 'tun ignores domestic gate'
+    Assert-Equal $tFail.ConsecutiveFails 1 'tun increments fails'
+}
+
+Run-Case 'restart_script_builder_structure_escaping_and_schtasks_fallback' {
+    $txt = Build-ControllerRestartScript -OldPid 5151 -ScriptPath "D:\Apps\O'Brien\app\controller.ps1" -LogPath "D:\Apps\O'Brien\logs\controller.log" -TaskName "PerAppProxy-O'Ctrl" -WaitTimeoutSec 15
+    Assert-True ($txt.Contains('Get-Process -Id 5151')) 'checks old pid'
+    Assert-True ($txt.Contains('AddSeconds(15)')) 'uses wait timeout'
+    Assert-True ($txt.Contains("schtasks.exe /Run /TN 'PerAppProxy-O''Ctrl'")) 'runs escaped task first'
+    Assert-True ($txt.Contains("O''Brien\app\controller.ps1")) 'escapes fallback script path'
+    Assert-True ($txt.Contains("O''Brien\logs\controller.log")) 'escapes log path'
+    Assert-True ($txt.Contains('Add-Content -LiteralPath')) 'logs errors'
+    Assert-True ($txt.Contains('-Encoding UTF8')) 'utf8 log'
+
+    $tokens = $null
+    $errs = $null
+    [void][System.Management.Automation.Language.Parser]::ParseInput($txt, [ref]$tokens, [ref]$errs)
+    Assert-Equal @($errs).Count 0 ("restart script AST errors: " + ((@($errs) | ForEach-Object { $_.Message }) -join '; '))
+}
+
+Run-Case 'harden_task_settings_evaluator_and_dryrun' {
+    $hardenPath = Join-Path $AppRoot 'app\harden-task.ps1'
+    . $hardenPath
+    $bad = Test-HardenedTaskSettings -Settings @{
+        ExecutionTimeLimit         = 'PT72H'
+        DisallowStartIfOnBatteries = $true
+        StopIfGoingOnBatteries     = $true
+        RestartCount               = 0
+        RestartInterval            = ''
+        MultipleInstances          = 'IgnoreNew'
+    }
+    Assert-True (-not $bad.Ok) 'default PT72H settings must fail'
+    Assert-True (@($bad.Issues).Count -ge 4) 'reports multiple issues'
+
+    $good = Test-HardenedTaskSettings -Settings @{
+        ExecutionTimeLimit         = 'PT0S'
+        DisallowStartIfOnBatteries = $false
+        StopIfGoingOnBatteries     = $false
+        RestartCount               = 999
+        RestartInterval            = 'PT1M'
+        MultipleInstances          = 'IgnoreNew'
+    }
+    Assert-True $good.Ok ('hardened settings should pass, got: ' + (@($good.Issues) -join '; '))
+
+    $dryOut = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $hardenPath -DryRun | Out-String
+    Assert-Equal $LASTEXITCODE 0 ('harden-task dryrun exit code: ' + $dryOut)
+    $dryObj = $dryOut | ConvertFrom-Json
+    Assert-Equal $dryObj.Mode 'dryrun' 'dryrun mode'
+    Assert-Equal $dryObj.Planned.ExecutionTimeLimit 'PT0S' 'dryrun plans PT0S'
+}
+
+Run-Case 'pure_watchdog_and_controller_cli_ast_check' {
+    $ctrlPath = Join-Path $AppRoot 'app\controller.ps1'
+    $ctrlText = Get-Content -LiteralPath $ctrlPath -Raw -Encoding UTF8
+    Assert-True ($ctrlText -match 'PbGuiRunning\s*=\s*\(@\(Get-PbClientProcess\)\.Count -gt 0\)') 'pure snapshot must check Get-PbClientProcess (incl ProxyBridge_CLI)'
+    Assert-True ($ctrlText -match 'Resolve-PbLaunchSpec') 'Start-PbGui must use Resolve-PbLaunchSpec'
+    Assert-True ($ctrlText -match 'function Test-IsAdmin') 'controller must define Test-IsAdmin'
+    Assert-True ($ctrlText -match '-IsElevated:\$isAdmin') 'Start-PbGui must pass -IsElevated'
+    Assert-True ($ctrlText -match '-PassThru') 'Start-PbGui CLI launch must use -PassThru'
+    Assert-True ($ctrlText -match 'HasExited') 'Start-PbGui CLI launch must detect early exit and fallback'
+    Assert-True ($ctrlText -match 'ProxyBridgeCliExe\) -or \(Test-Path -LiteralPath \$script:ProxyBridgeExe\)') 'watchdog PbExeExists must include CLI'
+
+    foreach ($rel in @('app\mode-lib.ps1', 'app\controller.ps1', 'app\setup-user.ps1', 'app\harden-task.ps1')) {
+        $fp = Join-Path $AppRoot $rel
+        $tokens = $null
+        $parseErrs = $null
+        [void][System.Management.Automation.Language.Parser]::ParseFile($fp, [ref]$tokens, [ref]$parseErrs)
+        Assert-Equal @($parseErrs).Count 0 ("$rel AST parse errors: " + ((@($parseErrs) | ForEach-Object { $_.Message }) -join '; '))
+    }
+}
+
 $script:Stopwatch.Stop()
 $endedAt = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
 $total = $script:PassCount + $script:FailCount

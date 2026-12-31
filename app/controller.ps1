@@ -146,9 +146,358 @@ function Read-Modes {
                     $cfg.tun.direct_processes_extra = @($raw.tun.direct_processes_extra | ForEach-Object { [string]$_ })
                 }
             }
+            if ($raw.self_heal) {
+                $sh = [ordered]@{}
+                if ($null -ne $raw.self_heal.enabled -and ($raw.self_heal.enabled -is [bool])) {
+                    $sh['enabled'] = [bool]$raw.self_heal.enabled
+                }
+                $shBounds = [ordered]@{
+                    stagger_sec               = @(0, 300)
+                    probe_interval_sec        = @(5, 600)
+                    fast_probe_interval_sec   = @(2, 60)
+                    fail_threshold            = @(1, 10)
+                    grace_sec                 = @(0, 600)
+                    tier1_verify_cooldown_sec = @(5, 300)
+                    tier2_fail_threshold      = @(1, 10)
+                    reload_cooldown_sec       = @(10, 3600)
+                    max_reloads_per_10m       = @(1, 20)
+                    breaker_cooldown_sec      = @(60, 3600)
+                }
+                foreach ($k in $shBounds.Keys) {
+                    $p = $raw.self_heal.PSObject.Properties[$k]
+                    if ($null -eq $p -or $null -eq $p.Value -or ($p.Value -is [bool])) { continue }
+                    try {
+                        $iv = [int]$p.Value
+                        $b = $shBounds[$k]
+                        if ($iv -ge $b[0] -and $iv -le $b[1]) { $sh[$k] = $iv }
+                    } catch { }
+                }
+                $cfg['self_heal'] = $sh
+            }
         }
     } catch { }
     return $cfg
+}
+
+function Test-IsAdmin {
+    try {
+        $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+        $principal = New-Object Security.Principal.WindowsPrincipal($id)
+        return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    } catch {
+        return $false
+    }
+}
+
+function New-SelfHealStateFromModes {
+    param($ModesCfg, [datetime]$Now = (Get-Date))
+    $shParams = @{ Now = $Now }
+    $enabled = $true
+    if ($ModesCfg -and $ModesCfg.Contains('self_heal') -and $ModesCfg['self_heal']) {
+        $sh = $ModesCfg['self_heal']
+        if ($sh.Contains('enabled')) { $enabled = [bool]$sh['enabled'] }
+        $map = @{
+            stagger_sec               = 'StaggerSec'
+            probe_interval_sec        = 'ProbeIntervalSec'
+            fast_probe_interval_sec   = 'FastProbeIntervalSec'
+            fail_threshold            = 'FailThreshold'
+            grace_sec                 = 'GraceSec'
+            tier1_verify_cooldown_sec = 'Tier1VerifyCooldownSec'
+            tier2_fail_threshold      = 'Tier2FailThreshold'
+            reload_cooldown_sec       = 'ReloadCooldownSec'
+            max_reloads_per_10m       = 'MaxReloadsPer10m'
+            breaker_cooldown_sec      = 'BreakerCooldownSec'
+        }
+        foreach ($k in $map.Keys) {
+            if ($sh.Contains($k)) { $shParams[$map[$k]] = [int]$sh[$k] }
+        }
+    }
+    $script:SelfHealEnabled = $enabled
+    return (New-SelfHealState @shParams)
+}
+
+function Start-NetChangeWatcher {
+    try {
+        if (-not ('PapNetChangeWatcher' -as [type])) {
+            Add-Type @"
+using System;
+using System.Net.NetworkInformation;
+using System.Threading;
+
+public static class PapNetChangeWatcher {
+    private static int _started = 0;
+    private static long _lastEventTicks = 0;
+
+    private static void OnAddressChanged(object sender, EventArgs e) {
+        Interlocked.Exchange(ref _lastEventTicks, DateTime.UtcNow.Ticks);
+    }
+
+    public static void Start() {
+        if (Interlocked.CompareExchange(ref _started, 1, 0) == 0) {
+            NetworkChange.NetworkAddressChanged += OnAddressChanged;
+        }
+    }
+
+    public static void Stop() {
+        if (Interlocked.CompareExchange(ref _started, 0, 1) == 1) {
+            NetworkChange.NetworkAddressChanged -= OnAddressChanged;
+            Interlocked.Exchange(ref _lastEventTicks, 0);
+        }
+    }
+
+    public static long ConsumeIfDebounced(int debounceMs) {
+        long ticks = Interlocked.Read(ref _lastEventTicks);
+        if (ticks == 0) return 0;
+        long elapsedMs = (DateTime.UtcNow.Ticks - ticks) / TimeSpan.TicksPerMillisecond;
+        if (elapsedMs < debounceMs) return 0;
+        return Interlocked.CompareExchange(ref _lastEventTicks, 0, ticks) == ticks ? ticks : 0;
+    }
+}
+"@
+        }
+        [PapNetChangeWatcher]::Start()
+        return $true
+    } catch {
+        Write-Log ('Start-NetChangeWatcher failed: ' + $_.Exception.Message)
+        return $false
+    }
+}
+
+function Stop-NetChangeWatcher {
+    try {
+        if ('PapNetChangeWatcher' -as [type]) {
+            [PapNetChangeWatcher]::Stop()
+        }
+    } catch { }
+}
+
+function Ensure-SelfHealRunspace {
+    if ($null -ne $script:SelfHealRunspace) {
+        try {
+            if ($script:SelfHealRunspace.RunspaceStateInfo.State -eq 'Opened') { return $true }
+        } catch { }
+        try { $script:SelfHealRunspace.Close() } catch { }
+        try { $script:SelfHealRunspace.Dispose() } catch { }
+        $script:SelfHealRunspace = $null
+    }
+    try {
+        $rs = [runspacefactory]::CreateRunspace()
+        $rs.Open()
+        $script:SelfHealRunspace = $rs
+        return $true
+    } catch {
+        Write-Log ('Ensure-SelfHealRunspace failed: ' + $_.Exception.Message)
+        return $false
+    }
+}
+
+function Start-AsyncSelfHealProbe {
+    param([string]$Mode = 'perapp')
+    if ($null -ne $script:SelfHealJob) { return $false }
+    if (-not (Ensure-SelfHealRunspace)) { return $false }
+    try {
+        $ps = [powershell]::Create()
+        $ps.Runspace = $script:SelfHealRunspace
+        [void]$ps.AddScript({
+            param([string]$ProbeMode)
+            $delay = -1
+            $domesticOk = $null
+            $err = ''
+            try {
+                $url = 'http://127.0.0.1:9090/proxies/proxy/delay?url=https%3A%2F%2Fwww.google.com%2Fgenerate_204&timeout=2500'
+                $req = [System.Net.HttpWebRequest]::Create($url)
+                $req.Method = 'GET'
+                $req.Proxy = $null
+                $req.Timeout = 5000
+                $req.ReadWriteTimeout = 5000
+                $req.KeepAlive = $false
+                $resp = $req.GetResponse()
+                try {
+                    $sr = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
+                    $body = $sr.ReadToEnd()
+                    $sr.Close()
+                } finally {
+                    $resp.Close()
+                }
+                if ($body) {
+                    $obj = $body | ConvertFrom-Json
+                    if ($obj -and $null -ne $obj.delay) { $delay = [int]$obj.delay }
+                }
+            } catch {
+                $err = $_.Exception.Message
+            }
+            if (($delay -le 0) -and ($ProbeMode -eq 'perapp')) {
+                $tcp = $null
+                $ar = $null
+                try {
+                    $tcp = New-Object System.Net.Sockets.TcpClient
+                    $ar = $tcp.BeginConnect('223.5.5.5', 443, $null, $null)
+                    if ($ar.AsyncWaitHandle.WaitOne(1500, $false)) {
+                        $tcp.EndConnect($ar)
+                        $domesticOk = [bool]$tcp.Connected
+                    } else {
+                        $domesticOk = $false
+                    }
+                } catch {
+                    $domesticOk = $false
+                } finally {
+                    try { if ($ar -and $ar.AsyncWaitHandle) { $ar.AsyncWaitHandle.Close() } } catch { }
+                    try { if ($tcp) { $tcp.Close() } } catch { }
+                    try { if ($tcp) { $tcp.Dispose() } } catch { }
+                }
+            }
+            return [PSCustomObject]@{
+                Kind       = 'probe'
+                Ok         = ($delay -gt 0)
+                Delay      = $delay
+                DomesticOk = $domesticOk
+                Error      = $err
+            }
+        })
+        [void]$ps.AddArgument($Mode)
+        $async = $ps.BeginInvoke()
+        $script:SelfHealJob = @{
+            Kind       = 'probe'
+            PowerShell = $ps
+            Async      = $async
+            StartedAt  = (Get-Date)
+            Mode       = $Mode
+        }
+        return $true
+    } catch {
+        Write-Log ('Start-AsyncSelfHealProbe failed: ' + $_.Exception.Message)
+        try { if ($ps) { $ps.Dispose() } } catch { }
+        return $false
+    }
+}
+
+function Start-AsyncSelfHealTier1 {
+    param([string]$Mode = 'perapp')
+    if ($null -ne $script:SelfHealJob) { return $false }
+    if (-not (Ensure-SelfHealRunspace)) { return $false }
+    try {
+        $ps = [powershell]::Create()
+        $ps.Runspace = $script:SelfHealRunspace
+        [void]$ps.AddScript({
+            $deleted = $false
+            $prevTag = ''
+            $autoTag = ''
+            $switched = $false
+            $autoDelay = -1
+            $errs = New-Object 'System.Collections.Generic.List[string]'
+
+            function Invoke-DirectHttp {
+                param([string]$Method, [string]$Url, [string]$Body = '')
+                $req = [System.Net.HttpWebRequest]::Create($Url)
+                $req.Method = $Method
+                $req.Proxy = $null
+                $req.Timeout = 5000
+                $req.ReadWriteTimeout = 5000
+                $req.KeepAlive = $false
+                if ($Body) {
+                    $bytes = [System.Text.Encoding]::UTF8.GetBytes($Body)
+                    $req.ContentType = 'application/json'
+                    $req.ContentLength = $bytes.Length
+                    $rs = $req.GetRequestStream()
+                    try { $rs.Write($bytes, 0, $bytes.Length) } finally { $rs.Close() }
+                }
+                $resp = $req.GetResponse()
+                try {
+                    $sr = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
+                    $text = $sr.ReadToEnd()
+                    $sr.Close()
+                    return $text
+                } finally {
+                    $resp.Close()
+                }
+            }
+
+            try {
+                [void](Invoke-DirectHttp -Method 'DELETE' -Url 'http://127.0.0.1:9090/connections')
+                $deleted = $true
+            } catch {
+                $errs.Add('del_conns:' + $_.Exception.Message)
+            }
+
+            try {
+                $pRaw = Invoke-DirectHttp -Method 'GET' -Url 'http://127.0.0.1:9090/proxies/proxy'
+                if ($pRaw) {
+                    $pObj = $pRaw | ConvertFrom-Json
+                    if ($pObj) {
+                        $prevTag = [string]$pObj.now
+                        $allTags = @($pObj.all | ForEach-Object { [string]$_ })
+                        if ($allTags -contains 'auto-best') {
+                            $autoTag = 'auto-best'
+                        } elseif ($allTags -contains 'auto-all') {
+                            $autoTag = 'auto-all'
+                        }
+                        if ($autoTag -and ($prevTag -ne $autoTag)) {
+                            $bodyJson = '{"name":"' + $autoTag + '"}'
+                            [void](Invoke-DirectHttp -Method 'PUT' -Url 'http://127.0.0.1:9090/proxies/proxy' -Body $bodyJson)
+                            $switched = $true
+                        }
+                    }
+                }
+            } catch {
+                $errs.Add('switch_auto:' + $_.Exception.Message)
+            }
+
+            if ($autoTag) {
+                try {
+                    $dUrl = 'http://127.0.0.1:9090/proxies/' + $autoTag + '/delay?url=https%3A%2F%2Fwww.google.com%2Fgenerate_204&timeout=2500'
+                    $dRaw = Invoke-DirectHttp -Method 'GET' -Url $dUrl
+                    if ($dRaw) {
+                        $dObj = $dRaw | ConvertFrom-Json
+                        if ($dObj -and $null -ne $dObj.delay) { $autoDelay = [int]$dObj.delay }
+                    }
+                } catch {
+                    $errs.Add('delay_auto:' + $_.Exception.Message)
+                }
+            }
+
+            return [PSCustomObject]@{
+                Kind           = 'tier1'
+                DeletedConns   = $deleted
+                PreviousTag    = $prevTag
+                AutoTag        = $autoTag
+                SwitchedToAuto = $switched
+                AutoDelay      = $autoDelay
+                Error          = ($errs -join '; ')
+            }
+        })
+        $async = $ps.BeginInvoke()
+        $script:SelfHealJob = @{
+            Kind       = 'tier1'
+            PowerShell = $ps
+            Async      = $async
+            StartedAt  = (Get-Date)
+            Mode       = $Mode
+        }
+        return $true
+    } catch {
+        Write-Log ('Start-AsyncSelfHealTier1 failed: ' + $_.Exception.Message)
+        try { if ($ps) { $ps.Dispose() } } catch { }
+        return $false
+    }
+}
+
+function Dispose-SelfHealResources {
+    param([switch]$RebuildRunspace)
+    if ($null -ne $script:SelfHealJob) {
+        try { if ($script:SelfHealJob.PowerShell) { [void]$script:SelfHealJob.PowerShell.BeginStop($null, $null) } } catch { }
+        try { if ($script:SelfHealJob.PowerShell) { $script:SelfHealJob.PowerShell.Dispose() } } catch { }
+        $script:SelfHealJob = $null
+    }
+    if ($null -ne $script:SelfHealRunspace) {
+        try { $script:SelfHealRunspace.Close() } catch { }
+        try { $script:SelfHealRunspace.Dispose() } catch { }
+        $script:SelfHealRunspace = $null
+    }
+    if (-not $RebuildRunspace) {
+        Stop-NetChangeWatcher
+    } else {
+        [void](Ensure-SelfHealRunspace)
+    }
 }
 
 function Write-Modes {
@@ -322,7 +671,18 @@ function Save-Status {
             mode     = if ($script:ModeCtx) { [string]$script:ModeCtx.mode } else { 'perapp' }
             updated  = (Get-Date).ToString('o')
         }
-        Write-JsonAtomicFile -Path $script:StatusPath -Data $obj -Depth 4
+        if ($null -ne $script:SelfHealState) {
+            $brkUntil = if ($null -ne $script:SelfHealState.breaker_open_until) { ([datetime]$script:SelfHealState.breaker_open_until).ToString('o') } else { $null }
+            $obj['self_heal'] = [ordered]@{
+                state              = [string]$script:SelfHealState.state
+                consecutive_fails  = [int]$script:SelfHealState.consecutive_fails
+                reload_count_10m   = @($script:SelfHealState.reload_timestamps).Count
+                breaker_open_until = $brkUntil
+                last_action        = [string]$script:SelfHealState.last_action
+                last_reason        = [string]$script:SelfHealState.last_reason
+            }
+        }
+        Write-JsonAtomicFile -Path $script:StatusPath -Data $obj -Depth 6
     } catch { }
 }
 
@@ -631,22 +991,48 @@ function Stop-PbGui {
 }
 
 function Start-PbGui {
-    if (Test-Path -LiteralPath $script:ProxyBridgeExe) {
+    $isAdmin = Test-IsAdmin
+    $spec = Resolve-PbLaunchSpec -CliExe $script:ProxyBridgeCliExe -ProfilePath $script:PbProfilePath -GuiExe $script:ProxyBridgeExe -IsElevated:$isAdmin
+    if ($spec.Mode -eq 'none') {
+        Write-Log "Start-PbGui: no usable ProxyBridge executable found (elevated=$isAdmin)"
+        return $false
+    }
+    if ($spec.Mode -eq 'cli') {
+        $cliFailed = $false
+        $cliErr = ''
         try {
-            Start-Process -FilePath $script:ProxyBridgeExe -ArgumentList '--minimized' -WindowStyle Hidden
-            $script:pbGraceUntil = (Get-Date).AddSeconds(20)
-            $deadline = (Get-Date).AddSeconds(3)
-            while ((Get-Date) -lt $deadline) {
-                Start-Sleep -Milliseconds 150
-                if (Hide-PbTrayIcon) { break }
+            $p = Start-Process -FilePath $spec.FilePath -ArgumentList $spec.ArgumentList -WindowStyle Hidden -PassThru
+            Start-Sleep -Milliseconds 500
+            if ($p -and $p.HasExited) {
+                $cliFailed = $true
+                $cliErr = "exited immediately (code=$($p.ExitCode))"
             }
-            return $true
         } catch {
-            Write-Log ('Start-PbGui failed: ' + $_.Exception.Message)
+            $cliFailed = $true
+            $cliErr = $_.Exception.Message
+        }
+        if (-not $cliFailed) {
+            $script:pbGraceUntil = (Get-Date).AddSeconds(20)
+            return $true
+        }
+        Write-Log ("Start-PbGui (cli) failed: $cliErr; falling back to GUI --minimized")
+        if (-not (Test-Path -LiteralPath $script:ProxyBridgeExe)) {
             return $false
         }
     }
-    return $false
+    try {
+        Start-Process -FilePath $script:ProxyBridgeExe -ArgumentList @('--minimized') -WindowStyle Hidden
+        $script:pbGraceUntil = (Get-Date).AddSeconds(20)
+        $deadline = (Get-Date).AddSeconds(3)
+        while ((Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 150
+            if (Hide-PbTrayIcon) { break }
+        }
+        return $true
+    } catch {
+        Write-Log ('Start-PbGui (gui) failed: ' + $_.Exception.Message)
+        return $false
+    }
 }
 
 function Stop-Core {
@@ -838,6 +1224,8 @@ function Rollback-ToPerApp {
         $script:ModeCtx.last_error = $Reason
         $script:ModeCtx.in_transition = $false
         $script:tunRestartTimes = @()
+        if ($script:SelfHealState) { Set-SelfHealGrace -State $script:SelfHealState -Reason 'rollback_to_perapp' -ResetBreaker }
+        $script:breakerHoldLogged = $false
         Write-Modes -ActiveMode 'perapp'
         Save-ModeState
         Set-Status 'error' ("已回滚到分应用模式：" + $Reason)
@@ -858,6 +1246,8 @@ function Request-ModeSwitch {
     if ($res.Mode -in @('perapp', 'tun', 'game', 'pure')) {
         Write-Modes -ActiveMode ([string]$res.Mode)
     }
+    if ($script:SelfHealState) { Set-SelfHealGrace -State $script:SelfHealState -Reason "mode_switch_$To" -ResetBreaker }
+    $script:breakerHoldLogged = $false
     if ($res.Mode -eq 'tun' -and $res.Ok) {
         $script:tunRestartTimes = @()
         $nodeLabel = Resolve-NodeLabel -NodeId ([string]$script:Routing.node_id)
@@ -888,6 +1278,7 @@ function Write-ModeRequestFile {
 }
 
 function Apply-Routing {
+    param([switch]$ResetBreaker)
     if ($script:applying) { return }
     $script:applying = $true
     try {
@@ -941,6 +1332,8 @@ function Apply-Routing {
             }
             $script:configValid = $true
             Move-Item -LiteralPath $script:TunNextCfg -Destination $script:TunCfg -Force
+            if ($script:SelfHealState) { Set-SelfHealGrace -State $script:SelfHealState -Reason 'apply_routing_tun' -ResetBreaker:$ResetBreaker }
+            if ($ResetBreaker) { $script:breakerHoldLogged = $false }
             $hr = Invoke-TunHelper -Action 'restart' -TimeoutSec 40
             if ($hr.timeout) {
                 End-TunTask
@@ -970,6 +1363,8 @@ function Apply-Routing {
         $script:configValid = $true
         Stop-Core
         Move-Item -LiteralPath $script:NextCfg -Destination $script:CoreCfg -Force
+        if ($script:SelfHealState) { Set-SelfHealGrace -State $script:SelfHealState -Reason 'apply_routing_user' -ResetBreaker:$ResetBreaker }
+        if ($ResetBreaker) { $script:breakerHoldLogged = $false }
         $ok = Start-Core
         if ($ok) {
             try { $script:nodes = @((Get-NodesInfo).nodes) } catch { }
@@ -1076,13 +1471,13 @@ function Initialize-Tray {
             $r.enabled = -not [bool]$r.enabled
             Write-Routing -Routing $r
             $script:Routing = $r
-            Apply-Routing
+            Apply-Routing -ResetBreaker
         } catch { }
     })
     [void]$script:menu.Items.Add($script:menuEnable)
 
     $miReload = New-Object System.Windows.Forms.ToolStripMenuItem('重载内核配置')
-    $miReload.Add_Click({ Apply-Routing })
+    $miReload.Add_Click({ Apply-Routing -ResetBreaker })
     [void]$script:menu.Items.Add($miReload)
 
     [void]$script:menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
@@ -1164,6 +1559,7 @@ function Stop-Controller {
         $script:lastTunCorePid = 0
         Save-ModeState
     }
+    try { Dispose-SelfHealResources } catch { }
     try { Stop-Core } catch { }
     try { if ($script:Notify) { $script:Notify.Visible = $false; $script:Notify.Dispose() } } catch { }
     Remove-Item -LiteralPath $script:ControllerPidPath -Force -ErrorAction SilentlyContinue
@@ -1221,6 +1617,11 @@ try {
     $script:pbGraceUntil = (Get-Date).AddSeconds(25)
     $script:lastAdapterGuardCheck = Get-Date
     $script:lastLogTrim = (Get-Date).AddMinutes(10)
+    $script:SelfHealRunspace = $null
+    $script:SelfHealJob = $null
+    $script:SelfHealEnabled = $true
+    $script:SelfHealState = $null
+    $script:breakerHoldLogged = $false
 
     $script:Routing = Read-Routing
 
@@ -1267,6 +1668,8 @@ try {
     }
 
     # Always establish v2.1 perapp baseline first, then apply desired mode from modes.json.
+    $script:SelfHealState = New-SelfHealStateFromModes -ModesCfg $bootModes -Now (Get-Date)
+    [void](Start-NetChangeWatcher)
     Apply-Routing
     Save-ModeState
     if ([bool]$script:Routing.enabled -and $desiredBootMode -eq 'game') {
@@ -1327,7 +1730,7 @@ try {
             if (Test-Path -LiteralPath $reloadFlag) {
                 Remove-Item -LiteralPath $reloadFlag -Force -ErrorAction SilentlyContinue
                 $script:Routing = Read-Routing
-                Apply-Routing
+                Apply-Routing -ResetBreaker
             }
             $pbReloadFlag = Join-Path $script:StateDir 'pb-reload.flag'
             if (Test-Path -LiteralPath $pbReloadFlag) {
@@ -1357,8 +1760,25 @@ try {
             if (Test-Path -LiteralPath $restartFlag) {
                 Remove-Item -LiteralPath $restartFlag -Force -ErrorAction SilentlyContinue
                 $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-                $cmd = "Start-Sleep -Seconds 2; & '" + ($PSCommandPath -replace "'", "''") + "'"
-                Start-Process -FilePath $ps -ArgumentList @('-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-Command', $cmd) -WindowStyle Hidden
+                $helperPath = Join-Path $script:StateDir 'restart-helper.ps1'
+                $helperScript = Build-ControllerRestartScript -OldPid $PID -ScriptPath $PSCommandPath -LogPath $script:ControllerLog -TaskName 'PerAppProxy-Controller'
+                [IO.File]::WriteAllText($helperPath, $helperScript, (New-Object System.Text.UTF8Encoding($false)))
+                $launchedViaTask = $false
+                try {
+                    $restarterAction = New-ScheduledTaskAction -Execute $ps -Argument ('-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $helperPath + '"')
+                    $restarterTrigger = New-ScheduledTaskTrigger -Once -At ([datetime]::Today.AddHours(23).AddMinutes(59))
+                    $restarterSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -MultipleInstances IgnoreNew
+                    $restarterPrincipal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
+                    Register-ScheduledTask -TaskName 'PerAppProxy-Restarter' -Action $restarterAction -Trigger $restarterTrigger -Settings $restarterSettings -Principal $restarterPrincipal -Force -ErrorAction Stop | Out-Null
+                    Start-ScheduledTask -TaskName 'PerAppProxy-Restarter' -ErrorAction Stop
+                    $launchedViaTask = $true
+                    Write-Log 'restart.flag: launched PerAppProxy-Restarter task'
+                } catch {
+                    Write-Log ('restart.flag: PerAppProxy-Restarter launch error: ' + $_.Exception.Message + ', falling back to Start-Process')
+                }
+                if (-not $launchedViaTask) {
+                    Start-Process -FilePath $ps -ArgumentList @('-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', $helperPath) -WindowStyle Hidden
+                }
                 Stop-Controller
                 return
             }
@@ -1466,7 +1886,7 @@ try {
                         $relayOk = [bool]$relay
                     }
                 }
-                $pbAct = Get-PbWatchdogAction -Mode $curWMode -PbExeExists (Test-Path -LiteralPath $script:ProxyBridgeExe) -PbGuiRunning $pbGuiRunning -RelayOk $relayOk -GraceOk ($now -ge $script:pbGraceUntil) -RestartAllowed ($now -ge $script:lastPbRestart)
+                $pbAct = Get-PbWatchdogAction -Mode $curWMode -PbExeExists ((Test-Path -LiteralPath $script:ProxyBridgeCliExe) -or (Test-Path -LiteralPath $script:ProxyBridgeExe)) -PbGuiRunning $pbGuiRunning -RelayOk $relayOk -GraceOk ($now -ge $script:pbGraceUntil) -RestartAllowed ($now -ge $script:lastPbRestart)
                 if ($pbAct -eq 'kill_stray') {
                     Write-Log ("mode=$curWMode : killing stray ProxyBridge client")
                     Stop-PbGui
@@ -1483,7 +1903,9 @@ try {
                     [void](Start-PbGui)
                     Save-ModeState
                 } elseif ($pbGuiRunning -and ($curWMode -eq 'perapp' -or $curWMode -eq 'game')) {
-                    [void](Hide-PbTrayIcon)
+                    if (Get-Process -Name 'ProxyBridge' -ErrorAction SilentlyContinue) {
+                        [void](Hide-PbTrayIcon)
+                    }
                 }
 
                 # pure mode extra guard: ProxyBridgeSvc must stay Manual + Stopped. If something
@@ -1494,7 +1916,7 @@ try {
                         TunCoreRunning  = ((Test-TunAdapter) -and ((Get-TunCorePid) -gt 0))
                         PbSvcStatus     = (Get-PbServiceState)
                         PbSvcStartType  = (Get-PbServiceStartType)
-                        PbGuiRunning    = Test-PbClientRunning
+                        PbGuiRunning    = (@(Get-PbClientProcess).Count -gt 0)
                         TunAdapter      = (Test-TunAdapter)
                         PbProfileMode   = 'pure'
                     }
@@ -1526,6 +1948,124 @@ try {
                 }
             }
 
+            # v2.5 async self-heal (Clash 9090 delay probe + NetworkAddressChanged; zero UI-thread IO, no log-delta trigger)
+            if ($null -ne $script:SelfHealState) {
+                $shMode = [string]$script:ModeCtx.mode
+                $shEnabled = ([bool]$script:Routing.enabled) -and ([bool]$script:SelfHealEnabled)
+
+                # 1. Harvest completed async Runspace job (or abort hung job >= 15s)
+                if ($null -ne $script:SelfHealJob) {
+                    $jobDone = $false
+                    $jobTimedOut = $false
+                    try { $jobDone = [bool]$script:SelfHealJob.Async.IsCompleted } catch { $jobDone = $true }
+                    if (-not $jobDone -and (($now - [datetime]$script:SelfHealJob.StartedAt).TotalSeconds -ge 15)) {
+                        $jobTimedOut = $true
+                    }
+                    if ($jobTimedOut) {
+                        $timedOutKind = [string]$script:SelfHealJob.Kind
+                        $timedOutMode = [string]$script:SelfHealJob.Mode
+                        Write-Log ("self-heal async job timeout (kind=$timedOutKind mode=$timedOutMode), rebuilding runspace")
+                        Dispose-SelfHealResources -RebuildRunspace
+                        if ($timedOutKind -eq 'probe' -and $timedOutMode -eq $shMode -and (-not $script:applying)) {
+                            $shRes = Step-SelfHeal -State $script:SelfHealState -Mode $shMode -Enabled $shEnabled -InTransition ([bool]$script:ModeCtx.in_transition) -Phase ([string]$script:ModeCtx.phase) -CoreRunning (Test-CoreRunning) -ProbeOk $false -Now $now
+                            if ($shRes.Action -eq 'flush_and_fallback') {
+                                Write-Log ("self-heal tier1 (timeout): flush connections & fallback auto group (mode=$shMode fails=$($shRes.ConsecutiveFails))")
+                                [void](Start-AsyncSelfHealTier1 -Mode $shMode)
+                            } elseif ($shRes.Action -eq 'reload_core' -and $shMode -eq 'perapp' -and (-not $script:applying)) {
+                                Write-Log ("self-heal tier2 (timeout): reload core (reloads10m=$($shRes.ReloadCount10m) grace=$($script:SelfHealState.grace_sec)s)")
+                                $script:breakerHoldLogged = $false
+                                Apply-Routing
+                                return
+                            } elseif ($shRes.Action -eq 'breaker_hold' -and (-not $script:breakerHoldLogged)) {
+                                Write-Log ("self-heal breaker_open: hold until $($shRes.BreakerOpenUntil) (reason=$($shRes.Reason))")
+                                $script:breakerHoldLogged = $true
+                            }
+                        }
+                    } elseif ($jobDone) {
+                        $job = $script:SelfHealJob
+                        $script:SelfHealJob = $null
+                        $jobOut = $null
+                        try {
+                            $resItems = @($job.PowerShell.EndInvoke($job.Async))
+                            if ($resItems.Count -gt 0) { $jobOut = $resItems[$resItems.Count - 1] }
+                        } catch {
+                            Write-Log ("self-heal async EndInvoke error (kind=$($job.Kind)): " + $_.Exception.Message)
+                        } finally {
+                            try { $job.PowerShell.Dispose() } catch { }
+                        }
+
+                        if ($job.Kind -eq 'tier1') {
+                            $t1Msg = if ($jobOut) {
+                                "deleted=$($jobOut.DeletedConns) prev=$($jobOut.PreviousTag) auto=$($jobOut.AutoTag) switched=$($jobOut.SwitchedToAuto) delay=$($jobOut.AutoDelay) err=$($jobOut.Error)"
+                            } else {
+                                'empty_result'
+                            }
+                            Write-Log ("self-heal tier1 done: " + $t1Msg)
+                            $script:SelfHealState.next_probe_at = $now.AddSeconds([int]$script:SelfHealState.tier1_verify_cooldown_sec)
+                        } elseif ($job.Kind -eq 'probe' -and $job.Mode -eq $shMode -and (-not $script:applying)) {
+                            $prevState = [string]$script:SelfHealState.state
+                            $prevFails = [int]$script:SelfHealState.consecutive_fails
+                            $probeOk = [bool]($jobOut -and $jobOut.Ok)
+                            $domesticOk = $null
+                            if ($jobOut -and $null -ne $jobOut.PSObject.Properties['DomesticOk']) {
+                                $domesticOk = $jobOut.DomesticOk
+                            }
+                            $shRes = Step-SelfHeal -State $script:SelfHealState -Mode $shMode -Enabled $shEnabled -InTransition ([bool]$script:ModeCtx.in_transition) -Phase ([string]$script:ModeCtx.phase) -CoreRunning (Test-CoreRunning) -ProbeOk $probeOk -DomesticOk $domesticOk -Now $now
+                            if ($shRes.Action -eq 'flush_and_fallback') {
+                                Write-Log ("self-heal tier1: flush connections & fallback auto group (mode=$shMode reason=$($shRes.Reason) fails=$($shRes.ConsecutiveFails))")
+                                [void](Start-AsyncSelfHealTier1 -Mode $shMode)
+                            } elseif ($shRes.Action -eq 'reload_core' -and $shMode -eq 'perapp' -and (-not $script:applying)) {
+                                Write-Log ("self-heal tier2: reload core (reloads10m=$($shRes.ReloadCount10m) grace=$($script:SelfHealState.grace_sec)s)")
+                                $script:breakerHoldLogged = $false
+                                Apply-Routing
+                                return
+                            } elseif ($shRes.Action -eq 'breaker_hold') {
+                                if (-not $script:breakerHoldLogged) {
+                                    Write-Log ("self-heal breaker_open: hold until $($shRes.BreakerOpenUntil) (reason=$($shRes.Reason))")
+                                    $script:breakerHoldLogged = $true
+                                }
+                            } elseif ($shRes.Reason -eq 'wan_down_wait') {
+                                if ($prevState -ne 'wan_down') {
+                                    Write-Log ("self-heal wan_down: domestic 223.5.5.5:443 unreachable, pausing fail count (mode=$shMode fails=$($shRes.ConsecutiveFails))")
+                                }
+                            } elseif ($shRes.Reason -eq 'breaker_recovered') {
+                                Write-Log 'self-heal breaker_recovered: proxy probe healthy again'
+                                $script:breakerHoldLogged = $false
+                            } elseif ($probeOk -and ($prevFails -gt 0 -or ($prevState -ne 'healthy' -and $prevState -ne 'grace'))) {
+                                Write-Log ("self-heal recovered: mode=$shMode prev_state=$prevState prev_fails=$prevFails")
+                                $script:breakerHoldLogged = $false
+                            } elseif (-not $probeOk -and $shRes.Action -eq 'none' -and $shRes.Reason -in @('stagger_wait', 'tun_no_reload', 'reload_cooldown')) {
+                                Write-Log ("self-heal hold: mode=$shMode reason=$($shRes.Reason) fails=$($shRes.ConsecutiveFails) next=$($shRes.NextIntervalSec)s")
+                            }
+                            if (($prevState -ne [string]$shRes.State) -or ($prevFails -ne [int]$shRes.ConsecutiveFails) -or ($shRes.Action -ne 'none')) {
+                                Save-Status
+                            }
+                        }
+                    }
+                }
+
+                # 2. Check debounced NetworkAddressChanged (4000ms)
+                if (('PapNetChangeWatcher' -as [type]) -and ([PapNetChangeWatcher]::ConsumeIfDebounced(4000) -ne 0)) {
+                    $ncRes = Step-SelfHeal -State $script:SelfHealState -Mode $shMode -Enabled $shEnabled -InTransition ([bool]$script:ModeCtx.in_transition) -Phase ([string]$script:ModeCtx.phase) -CoreRunning (Test-CoreRunning) -ProbeOk $null -NetworkChanged $true -Now $now
+                    if ($ncRes.Action -ne 'skip') {
+                        Write-Log ("self-heal network change debounced: mode=$shMode reason=$($ncRes.Reason) -> scheduling async probe")
+                        if ($ncRes.Reason -eq 'breaker_released_network_change') { $script:breakerHoldLogged = $false }
+                        $script:SelfHealState.next_probe_at = $now
+                    }
+                }
+
+                # 3. Launch next async probe when idle
+                if ($null -eq $script:SelfHealJob -and (-not $script:applying) -and ($now -ge [datetime]$script:SelfHealState.next_probe_at)) {
+                    $gate = Step-SelfHeal -State $script:SelfHealState -Mode $shMode -Enabled $shEnabled -InTransition ([bool]$script:ModeCtx.in_transition) -Phase ([string]$script:ModeCtx.phase) -CoreRunning (Test-CoreRunning) -ProbeOk $null -Now $now
+                    if ($gate.Action -ne 'skip') {
+                        $script:SelfHealState.next_probe_at = $now.AddSeconds([int]$script:SelfHealState.probe_interval_sec)
+                        [void](Start-AsyncSelfHealProbe -Mode $shMode)
+                    } else {
+                        $script:SelfHealState.next_probe_at = $now.AddSeconds([Math]::Max(5, [Math]::Min(30, [int]$gate.NextIntervalSec)))
+                    }
+                }
+            }
+
             if ($now -ge $script:lastLogTrim) {
                 $script:lastLogTrim = $now.AddMinutes(10)
                 Trim-CoreLog
@@ -1543,6 +2083,7 @@ try {
     try { if ($script:Notify) { $script:Notify.Visible = $false } } catch { }
     try { Remove-Item -LiteralPath $script:ControllerPidPath -Force -ErrorAction SilentlyContinue } catch { }
 } finally {
+    try { Dispose-SelfHealResources } catch { }
     try { if ($script:Notify) { $script:Notify.Visible = $false; $script:Notify.Dispose() } } catch { }
     try { Dispose-TrayIcons } catch { }
     try { if ($mutex) { $mutex.ReleaseMutex() } } catch { }

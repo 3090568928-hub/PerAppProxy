@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Manage per-app rules (config/app-rules.json) and write ProxyBridge profile (v2.4.0)."""
+"""Manage per-app rules (config/app-rules.json) and write ProxyBridge profile (v2.5.0)."""
 import argparse
 import json
 import os
@@ -69,6 +69,7 @@ def default_app_rules():
     ])
     ag_dir = os.path.join(local_app, "Programs", "antigravity")
     ag_bin = os.path.join(ag_dir, "resources", "bin")
+    ag_cli = os.path.join(local_app, "agy", "bin", "agy.exe")
     ag_exe = _first_existing([os.path.join(ag_dir, "Antigravity.exe")])
     ag_procs = "; ".join([
         os.path.join(ag_dir, "Antigravity.exe"),
@@ -77,7 +78,14 @@ def default_app_rules():
         os.path.join(ag_bin, "agy-desktop-rtc.exe"),
         os.path.join(ag_dir, "*.exe"),
         os.path.join(ag_bin, "*.exe"),
+        ag_cli,
         "agy.exe",
+        os.path.join(local_app, "agy", "bin", "agy.exe*"),
+        os.path.join(local_app, "agy", "bin", "*.old"),
+        "agy.exe*",
+    ])
+    orca_exe = _first_existing([
+        os.path.join(local_app, "Programs", "orca", "Orca.exe"),
     ])
 
     steam_exe = _first_existing([
@@ -177,6 +185,16 @@ def default_app_rules():
             "desc": "AI 代理主程序与语言服务",
             "exe": ag_exe,
             "processes": ag_procs,
+            "enabled": True,
+            "builtin": True,
+        },
+        {
+            "id": "orca",
+            "name": "Orca",
+            "category": "ai",
+            "desc": "多智能体桌面协同平台",
+            "exe": orca_exe,
+            "processes": "Orca.exe; Orca.exe*",
             "enabled": True,
             "builtin": True,
         },

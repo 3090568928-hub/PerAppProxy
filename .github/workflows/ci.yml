@@ -22,8 +22,13 @@ jobs:
           python-version: "3.12"
       - name: Byte-compile Python sources
         run: python -B -m compileall -q app tests
-      - name: Offline unit tests (Python)
+      - name: Offline unit tests (Python - core & v2.5)
         run: python -B tests/test_v23_python.py -v
-      - name: Offline unit tests (PowerShell)
+      - name: Offline unit tests (Python - health watchdog)
+        run: python -B tests/test_health_watchdog.py -v
+      - name: Offline unit tests (PowerShell - core & self-heal)
         shell: powershell
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/test_v23_ps.ps1
+      - name: Offline unit tests (PowerShell - net failover)
+        shell: powershell
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/test_net_failover.ps1

@@ -789,7 +789,7 @@ class TestV231SmartSplitAndRefinedUi(unittest.TestCase):
         html = read_text(os.path.join(APP_DIR, "ui", "index.html"))
         for marker in (
             "#151923",
-            "v2.4.0",
+            "v2.5.0",
             "hysteria2://",
             "hysteria2 / hy2",
             ".mode-deck",
@@ -1056,6 +1056,289 @@ class TestV240Hysteria2CliAndLan(unittest.TestCase):
             with open(os.path.join(fake_appdata, "ProxyBridge", "settings.json"), "r", encoding="utf-8") as f:
                 settings = json.load(f)
             self.assertIs(settings.get("StartWithWindows"), False)
+
+
+class TestV250SelfHealLanProxyAndWildcards(unittest.TestCase):
+    def test_modes_self_heal_optional_passthrough_and_sanitization(self):
+        self.assertNotIn("self_heal", modes.default_modes())
+        self.assertNotIn("self_heal", modes.normalize_modes({"mode": "perapp"}))
+        with tempfile.TemporaryDirectory() as td:
+            saved = modes.save_modes(td, {
+                "mode": "perapp",
+                "self_heal": {
+                    "enabled": True,
+                    "stagger_sec": 15,
+                    "fail_threshold": 3,
+                    "reload_cooldown_sec": 120,
+                    "max_reloads_per_10m": 3,
+                    "breaker_cooldown_sec": 600,
+                    "bad_key": "ignored",
+                    "probe_interval_sec": 1,
+                    "grace_sec": True,
+                },
+            })
+            self.assertEqual(saved["self_heal"], {
+                "enabled": True,
+                "stagger_sec": 15,
+                "fail_threshold": 3,
+                "reload_cooldown_sec": 120,
+                "max_reloads_per_10m": 3,
+                "breaker_cooldown_sec": 600,
+            })
+            loaded = modes.load_modes(td)
+            self.assertEqual(loaded["self_heal"]["stagger_sec"], 15)
+            self.assertNotIn("bad_key", loaded["self_heal"])
+            self.assertNotIn("probe_interval_sec", loaded["self_heal"])
+            self.assertNotIn("grace_sec", loaded["self_heal"])
+
+    def test_auto_best_and_auto_failover_v25_fast_params_and_stable_tags(self):
+        with tempfile.TemporaryDirectory() as td:
+            _write_nodes_txt(td, [SYNTH_VLESS, SYNTH_TROJAN, SYNTH_SS])
+            first_nodes, _ = gen_config.load_all_nodes({}, td)
+            expected_tags = {n["id"]: "node-%d" % i for i, n in enumerate(first_nodes, start=1)}
+
+            for chosen in first_nodes:
+                cfg, _rt, _nodes, _ch, node_map = gen_config.build(
+                    {"node_id": chosen["id"], "selector_mode": True, "local_port": 18080},
+                    td,
+                    mode="perapp",
+                )
+                actual_tags = {m["id"]: m["tag"] for m in node_map}
+                self.assertEqual(actual_tags, expected_tags)
+                defaults = [m["id"] for m in node_map if m["is_default"]]
+                self.assertEqual(defaults, [chosen["id"]])
+                obs = {o["tag"]: o for o in cfg["outbounds"]}
+                sel = obs["proxy"]
+                self.assertEqual(sel["default"], "auto-best")
+                self.assertEqual(sel["outbounds"][0], "auto-best")
+                self.assertEqual(sel["outbounds"][1], expected_tags[chosen["id"]])
+                self.assertEqual(len(sel["outbounds"]), len(set(sel["outbounds"])))
+                self.assertTrue(sel["interrupt_exist_connections"])
+                ab = obs["auto-best"]
+                self.assertEqual(ab["type"], "urltest")
+                self.assertEqual(ab["interval"], "1m")
+                self.assertEqual(ab["tolerance"], 400)
+                self.assertEqual(ab["idle_timeout"], "30m")
+                self.assertTrue(ab["interrupt_exist_connections"])
+
+            fo_cfg, _rt, _n, _c, _m = gen_config.build(
+                {"node_id": first_nodes[0]["id"], "selector_mode": False, "auto_failover": True, "local_port": 18080},
+                td,
+                mode="perapp",
+            )
+            fo_proxy = next(o for o in fo_cfg["outbounds"] if o["tag"] == "proxy")
+            self.assertEqual(fo_proxy["type"], "urltest")
+            self.assertEqual(fo_proxy["interval"], "1m")
+            self.assertEqual(fo_proxy["tolerance"], 400)
+            self.assertTrue(fo_proxy["interrupt_exist_connections"])
+
+            # Single-node direct selection respects chosen_idx
+            last = first_nodes[-1]
+            single_cfg, _rt, _n, _c, single_map = gen_config.build(
+                {"node_id": last["id"], "selector_mode": False, "auto_failover": False, "local_port": 18080},
+                td,
+                mode="perapp",
+            )
+            self.assertEqual(single_cfg["outbounds"][0]["server"], last["address"])
+            self.assertEqual([m["id"] for m in single_map if m["tag"] == "proxy"], [last["id"]])
+
+    def test_cache_file_enabled_for_user_modes_and_absent_for_tun(self):
+        with tempfile.TemporaryDirectory() as td:
+            _write_nodes_txt(td, [SYNTH_VLESS, SYNTH_TROJAN])
+            for m in ("perapp", "game", "pure"):
+                cfg, _rt, _n, _c, _m = gen_config.build(
+                    {"selector_mode": True, "local_port": 18080}, td, mode=m
+                )
+                cf = cfg["experimental"].get("cache_file")
+                self.assertIsNotNone(cf, "cache_file missing for mode=" + m)
+                self.assertTrue(cf["enabled"])
+                self.assertNotIn("store_selected", cf)
+                self.assertEqual(cf["path"], os.path.join(td, "state", "cache.db"))
+
+            tun_cfg = build_tun_config(td, [SYNTH_VLESS, SYNTH_TROJAN], selector_mode=True)
+            self.assertEqual(list(tun_cfg["experimental"].keys()), ["clash_api"])
+            self.assertNotIn("cache_file", tun_cfg["experimental"])
+
+    def test_lan_proxy_disabled_by_default_and_valid_rfc1918(self):
+        priv_a = ".".join(("10", "0", "0", "5"))
+        priv_b = ".".join(("172", "16", "1", "2"))
+        priv_c = ".".join(("192", "168", "50", "10"))
+        with tempfile.TemporaryDirectory() as td:
+            _write_nodes_txt(td, [SYNTH_VLESS])
+            cfg0, _rt, _n, _c, _m = gen_config.build({"local_port": 18080}, td, mode="perapp")
+            self.assertEqual(len(cfg0["inbounds"]), 1)
+            self.assertEqual(cfg0["inbounds"][0]["tag"], "mixed-in")
+
+            for listen_ip, raw_port, exp_port in (
+                (priv_c, None, 18088),
+                (priv_a, 18089, 18089),
+                (priv_b, 20000, 20000),
+            ):
+                routing = {
+                    "local_port": 18080,
+                    "lan_proxy_enabled": True,
+                    "lan_proxy_listen": listen_ip,
+                }
+                if raw_port is not None:
+                    routing["lan_proxy_port"] = raw_port
+                cfg, _rt, _n, _c, _m = gen_config.build(routing, td, mode="perapp")
+                self.assertEqual(len(cfg["inbounds"]), 2)
+                self.assertEqual(cfg["inbounds"][1], {
+                    "type": "mixed",
+                    "tag": "lan-mixed-in",
+                    "listen": listen_ip,
+                    "listen_port": exp_port,
+                })
+                if os.path.exists(SINGBOX_EXE):
+                    cp_path = os.path.join(td, "lan-%d.json" % exp_port)
+                    with open(cp_path, "w", encoding="utf-8") as f:
+                        json.dump(cfg, f)
+                    p = subprocess.run(
+                        [SINGBOX_EXE, "check", "-c", cp_path],
+                        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+                    )
+                    self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_lan_proxy_rejects_non_rfc1918_and_conflicting_ports(self):
+        priv_c = ".".join(("192", "168", "50", "10"))
+        bad_ips = (
+            "0.0.0.0",
+            "127.0.0.1",
+            ".".join(("8", "8", "8", "8")),
+            ".".join(("169", "254", "1", "1")),
+            ".".join(("100", "64", "0", "1")),
+            "::1",
+            "",
+            "localhost",
+            ".".join(("192", "168", "50", "1")) + "/24",
+        )
+        for bad_ip in bad_ips:
+            with self.assertRaises(ValueError, msg="expected ValueError for " + repr(bad_ip)):
+                gen_config.build_inbounds(
+                    mode="perapp",
+                    port=18080,
+                    lan_proxy={"lan_proxy_enabled": True, "lan_proxy_listen": bad_ip, "lan_proxy_port": 18088},
+                )
+        for bad_port in (80, 1023, 65536, True, "abc", 18080, 9090, 18099):
+            with self.assertRaises(ValueError, msg="expected ValueError for port " + repr(bad_port)):
+                gen_config.build_inbounds(
+                    mode="perapp",
+                    port=18080,
+                    lan_proxy={"lan_proxy_enabled": True, "lan_proxy_listen": priv_c, "lan_proxy_port": bad_port},
+                )
+
+    def test_lan_proxy_ignored_in_tun_mode_and_passes_tun_validator(self):
+        priv_c = ".".join(("192", "168", "50", "10"))
+        with tempfile.TemporaryDirectory() as td:
+            rules_dir = os.path.join(td, "rules")
+            os.makedirs(rules_dir, exist_ok=True)
+            if os.path.isdir(RULES_SRC):
+                for name in os.listdir(RULES_SRC):
+                    if name.endswith(".srs"):
+                        shutil.copy2(os.path.join(RULES_SRC, name), os.path.join(rules_dir, name))
+            _write_nodes_txt(td, [SYNTH_VLESS, SYNTH_TROJAN])
+            tun_cfg, _rt, _n, _c, _m = gen_config.build(
+                {
+                    "local_port": 18080,
+                    "selector_mode": True,
+                    "lan_proxy_enabled": True,
+                    "lan_proxy_listen": priv_c,
+                    "lan_proxy_port": 18088,
+                },
+                td,
+                mode="tun",
+                tun_home=td,
+            )
+            self.assertEqual([i["tag"] for i in tun_cfg["inbounds"]], ["tun-in", "mixed-in"])
+            cfg_path = os.path.join(td, "tun-lan.json")
+            with open(cfg_path, "w", encoding="utf-8") as f:
+                json.dump(tun_cfg, f)
+            ps_script = os.path.join(td, "validate_tun_lan.ps1")
+            with open(ps_script, "w", encoding="ascii", newline="\n") as f:
+                f.write(
+                    "$ErrorActionPreference='Stop'\n"
+                    ". $env:PAP_TUNLIB\n"
+                    "$cfg = Get-Content -LiteralPath $env:PAP_CFG -Raw -Encoding UTF8\n"
+                    "$res = Test-TunConfig -Config $cfg -TunHome $env:PAP_TUNHOME\n"
+                    "if ($res.Ok) { Write-Output 'VALID_OK'; exit 0 }\n"
+                    "Write-Output ('VALID_FAIL: ' + ($res.Errors -join '; ')); exit 1\n"
+                )
+            env = dict(os.environ)
+            env["PAP_TUNLIB"] = TUN_LIB
+            env["PAP_CFG"] = cfg_path
+            env["PAP_TUNHOME"] = td
+            pv = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps_script],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=40, env=env,
+            )
+            self.assertEqual(pv.returncode, 0, pv.stdout + pv.stderr)
+            self.assertIn("VALID_OK", pv.stdout)
+
+    def test_setup_profile_includes_agy_and_orca_wildcards(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as td:
+            ag_exe = os.path.join(td, "Programs", "antigravity", "Antigravity.exe")
+            orca_exe = os.path.join(td, "Programs", "orca", "Orca.exe")
+            for fp in (ag_exe, orca_exe):
+                os.makedirs(os.path.dirname(fp), exist_ok=True)
+                with open(fp, "w", encoding="utf-8") as f:
+                    f.write("stub")
+            with mock.patch.dict(os.environ, {"LOCALAPPDATA": td}):
+                res = setup_profile.default_app_rules()
+            by_id = {a["id"]: a for a in res["apps"]}
+            self.assertIn("antigravity", by_id)
+            self.assertIn("agy.exe*", by_id["antigravity"]["processes"])
+            self.assertIn("*.old", by_id["antigravity"]["processes"])
+            self.assertIn("orca", by_id)
+            self.assertIn("Orca.exe*", by_id["orca"]["processes"])
+
+        self.assertIn("orca.dev", gen_config.PROXY_DOMAIN_SUFFIX)
+        self.assertIn("onorca.dev", gen_config.PROXY_DOMAIN_SUFFIX)
+
+    def test_v25_controller_setup_user_and_watchdog_static_wiring(self):
+        ctrl = read_text(os.path.join(APP_DIR, "controller.ps1"))
+        self.assertIn("Resolve-PbLaunchSpec", ctrl)
+        self.assertIn("function Test-IsAdmin", ctrl)
+        self.assertIn("-IsElevated:$isAdmin", ctrl)
+        self.assertIn("-PassThru", ctrl)
+        self.assertIn("HasExited", ctrl)
+        self.assertIn("PbGuiRunning    = (@(Get-PbClientProcess).Count -gt 0)", ctrl)
+        self.assertIn("PapNetChangeWatcher", ctrl)
+        self.assertIn("Start-AsyncSelfHealProbe", ctrl)
+        self.assertIn("Start-AsyncSelfHealTier1", ctrl)
+        self.assertIn("Dispose-SelfHealResources", ctrl)
+        self.assertIn("Step-SelfHeal", ctrl)
+        self.assertIn("DELETE", ctrl)
+        self.assertIn("http://127.0.0.1:9090/connections", ctrl)
+        self.assertEqual(ctrl.count("timeout=2500"), 2)
+        self.assertEqual(ctrl.count("$req.Timeout = 5000"), 2)
+        self.assertEqual(ctrl.count("$req.ReadWriteTimeout = 5000"), 2)
+        self.assertNotIn("timeout=4000", ctrl)
+        self.assertIn("param([switch]$ResetBreaker)", ctrl)
+        self.assertIn("Set-SelfHealGrace -State $script:SelfHealState -Reason 'rollback_to_perapp' -ResetBreaker", ctrl)
+        self.assertIn('Set-SelfHealGrace -State $script:SelfHealState -Reason "mode_switch_$To" -ResetBreaker', ctrl)
+        self.assertEqual(ctrl.count("Apply-Routing -ResetBreaker"), 3)
+        sh_section = ctrl.split("# v2.5 async self-heal", 1)[1].split("if ($now -ge $script:lastLogTrim)", 1)[0]
+        self.assertNotIn("core.log", sh_section)
+        self.assertNotIn("CoreLog", sh_section)
+        self.assertNotIn("-ResetBreaker", sh_section)
+        self.assertIn("Build-ControllerRestartScript -OldPid $PID -ScriptPath $PSCommandPath -LogPath $script:ControllerLog", ctrl)
+        self.assertIn("PerAppProxy-Restarter", ctrl)
+        self.assertIn("restart-helper.ps1", ctrl)
+        self.assertIn("223.5.5.5", ctrl)
+        self.assertIn("DomesticOk", ctrl)
+        self.assertIn("$obj['self_heal']", ctrl)
+
+        su = read_text(os.path.join(APP_DIR, "setup-user.ps1"))
+        self.assertIn("harden-task.ps1", su)
+        uninst = read_text(os.path.join(APP_DIR, "uninstall.ps1"))
+        self.assertIn("PerAppProxy-NetFailover", uninst)
+        self.assertIn("PerAppProxy-Restarter", uninst)
+
+        import ast
+        with open(os.path.join(APP_DIR, "health_watchdog.py"), "r", encoding="utf-8") as hf:
+            ast.parse(hf.read(), filename="health_watchdog.py")
 
 
 if __name__ == "__main__":
